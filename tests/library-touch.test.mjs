@@ -2565,9 +2565,15 @@ test('clearing search removes the results and keeps typing in the field', async 
   assert.equal(await field.inputValue(), '');
   assert.equal(await clear.isVisible(), false);
   assert.equal(await page.locator('#searchResults button').count(), 0);
+  const list = page.locator('#searchResults');
+  assert.equal(await list.isVisible(), false);
   assert.equal(await field.evaluate(el => el === document.activeElement), true);
   await page.keyboard.type('Record 21');
   assert.equal(await page.locator('#searchResults button').count(), 1);
+  assert.deepEqual(await list.evaluate(el => [getComputedStyle(el).animationName, getComputedStyle(el).backdropFilter]),
+    ['search-results-in', 'blur(10px)']);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  assert.equal(await list.evaluate(el => getComputedStyle(el).animationName), 'none');
   await clear.press('Enter');
   assert.equal(await field.inputValue(), '');
   assert.equal(await page.evaluate(() => state.view), 'library');

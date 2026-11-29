@@ -583,6 +583,8 @@ fn main() {
             app.manage(heos::Heos::default());
             #[cfg(any(windows, target_os = "linux"))]
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                screen::style_title_bar(&window)?;
                 #[cfg(target_os = "linux")]
                 screen::focus_on_touch(&window)?;
                 screen::watch(window)?;

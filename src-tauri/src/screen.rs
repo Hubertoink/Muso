@@ -1,5 +1,19 @@
 //! Native display and input handling for the controller and TV.
 #[cfg(windows)]
+pub fn style_title_bar(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR};
+
+    window.set_theme(Some(tauri::Theme::Dark))?;
+    let hwnd = window.hwnd()?.0;
+    // COLORREF uses BGR byte order. These match --bg and --ink in the player.
+    for (attribute, color) in [(DWMWA_CAPTION_COLOR, 0x101111_u32), (DWMWA_TEXT_COLOR, 0xe1e6e8)] {
+        // Earlier Windows versions keep the native dark caption if custom colors are unsupported.
+        unsafe { DwmSetWindowAttribute(hwnd, attribute as u32, (&color as *const u32).cast(), std::mem::size_of_val(&color) as u32); }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 pub fn watch(window: tauri::WebviewWindow) -> tauri::Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tauri::WindowEvent;
