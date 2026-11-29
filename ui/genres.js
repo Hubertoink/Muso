@@ -6,6 +6,9 @@ function createGenres({ invoke, listen, toast, lookup, records, coverUrl, blankC
   let inventory = { tags: [], untagged: 0, records: 0, broad: [] };
   let draft = null, dirty = false, uid = 0, tab = 'tags';
   const tagsByKey = () => new Map(inventory.tags.map(t => [t.key, t]));
+  const writeTags = el('writeGenreTags');
+  writeTags.checked = localStorage.getItem('muso.writeGenreTags') === 'on';
+  writeTags.addEventListener('change', () => localStorage.setItem('muso.writeGenreTags', writeTags.checked ? 'on' : 'off'));
 
   function setState(s) {
     info = s;
@@ -19,6 +22,7 @@ function createGenres({ invoke, listen, toast, lookup, records, coverUrl, blankC
 
   function showTab(name) {
     tab = name;
+    el('genreTagOption').classList.toggle('hidden', name === 'tags');
     for (const b of page.querySelectorAll('#genreTabs [data-tab]')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
     for (const p of page.querySelectorAll('.genre-pane')) p.classList.toggle('hidden', p.dataset.pane !== name);
     if (name === 'sort') renderSort();
@@ -608,7 +612,14 @@ function createGenres({ invoke, listen, toast, lookup, records, coverUrl, blankC
     const ids = new Set([...accept.map(a => a.album_id), ...reject]);
     for (const li of el('reviewList').children) if (ids.has(li.dataset.id)) li.classList.add(reject.includes(li.dataset.id) ? 'gone-no' : 'gone-ok');
     try {
-      setState(await invoke('genre_review', { accept, reject }));
+      const {state, tags} = await invoke('genre_review', { accept, reject, writeMp3Tags: writeTags.checked && accept.length > 0 });
+      setState(state);
+      if (tags) {
+        let message = `Genre tags written to ${tags.written} MP3 files`;
+        if (tags.unchanged) message += ` · ${tags.unchanged} already matched`;
+        if (tags.failed) message += ` · ${tags.failed} failed · ${tags.first_error}`;
+        status(message);
+      }
       await new Promise(r => setTimeout(r, 260));
       suggestions = suggestions.filter(s => !ids.has(s.album_id));
       renderReview();

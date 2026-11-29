@@ -61,6 +61,12 @@ beforeEach(async () => {
           return window.coverReplies?.[args.step.type] ?? window.coverResult;
         }
         if (command === 'genre_state') return window.testGenreState ?? {genres:[{name:'Electronic', parent:null}], albums:{}, suggestions:0};
+        if (command === 'genre_suggestions') return window.genreSuggestions ?? [];
+        if (command === 'genre_review') {
+          window.reviewRequest = args;
+          return {state:{genres:[{name:'Electronic',parent:null}],albums:{},suggestions:0},
+            tags:args.writeMp3Tags ? {written:2,unchanged:0,failed:0} : null};
+        }
         if (command === 'set_album_genre') {
           (window.genreAssignments ??= []).push(args);
           const s = window.testGenreState;
@@ -507,6 +513,33 @@ test('genre sorting remembers custom instructions, including an empty preference
   await field.fill('');
   await page.reload();
   assert.equal(await field.inputValue(), '');
+});
+
+test('MP3 genre tags are opt-in and apply only when a suggestion is accepted', async () => {
+  const openReview = () => page.evaluate(async () => {
+    window.genreSuggestions = [{album_id:'000014',genre:'Electronic',artist:'Test',title:'Record',confidence:.9}];
+    await openGenres({tab:'review'});
+  });
+  const toggle = page.getByRole('switch', {name:'Replace MP3 genre tags when I accept suggestions'});
+  await openReview();
+  assert.equal(await toggle.isChecked(), false);
+  await page.locator('#acceptAll').click();
+  await page.waitForFunction(() => window.reviewRequest?.writeMp3Tags === false);
+  await page.locator('#reviewList .rrow').waitFor({state:'detached'});
+  await page.locator('[data-tab=sort]').click();
+  await toggle.check();
+  await page.reload();
+  await page.locator('#crate .sleeve[data-index="20"]').waitFor();
+  await openReview();
+  assert.equal(await toggle.isChecked(), true);
+  await page.locator('#rejectAll').click();
+  await page.waitForFunction(() => window.reviewRequest?.reject.length === 1 && !window.reviewRequest.writeMp3Tags);
+  await page.locator('#reviewList .rrow').waitFor({state:'detached'});
+  await page.locator('[data-tab=sort]').click();
+  await page.locator('[data-tab=review]').click();
+  await page.locator('#acceptSure').click();
+  await page.waitForFunction(() => window.reviewRequest?.writeMp3Tags === true);
+  assert.match(await page.locator('#genreStatus').textContent(), /2 MP3 files/);
 });
 
 test('genre research shows the uncertain count and uses the lookup total for progress', async () => {

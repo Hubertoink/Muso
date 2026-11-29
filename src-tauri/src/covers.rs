@@ -741,42 +741,18 @@ pub fn write_mp3_covers(tracks: &[db::Track], art: &Path, mut defer: impl FnMut(
 enum TagStatus { Written, Busy }
 
 fn write_front_cover(path: &Path, jpeg: &[u8]) -> R<TagStatus> {
-    use id3::{frame::{Picture, PictureType}, Tag, TagLike};
-    use lofty::config::ParseOptions;
-    use lofty::file::AudioFile;
-    use lofty::mpeg::MpegFile;
-    use std::io::Seek;
-
-    let path = path.canonicalize().map_err(crate::err)?;
-    let mut source = std::fs::File::open(&path).map_err(crate::err)?;
-    let metadata = source.metadata().map_err(crate::err)?;
-    if metadata.permissions().readonly() { return Err("File is read-only".into()); }
-    // Replace the original only after its complete tagged copy is on disk.
-    let mut copy = tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing parent folder")?).map_err(crate::err)?;
-    let file = copy.as_file_mut();
-    std::io::copy(&mut source, file).map_err(crate::err)?;
-    drop(source);
-    file.rewind().map_err(crate::err)?;
-    MpegFile::read_from(file, ParseOptions::new().read_tags(false)).map_err(crate::err)?;
-    file.rewind().map_err(crate::err)?;
-    let mut tag = id3::no_tag_ok(id3::v1v2::read_from(&mut *file)).map_err(crate::err)?.unwrap_or_else(Tag::new);
-    tag.remove_picture_by_type(PictureType::CoverFront);
-    tag.add_frame(Picture {
-        picture_type: PictureType::CoverFront, mime_type: "image/jpeg".into(),
-        description: String::new(), data: jpeg.to_vec(),
-    });
-    file.rewind().map_err(crate::err)?;
-    tag.write_to_file(&mut *file, tag.version()).map_err(crate::err)?;
-    file.set_permissions(metadata.permissions()).map_err(crate::err)?;
-    file.sync_all().map_err(crate::err)?;
-    let current = std::fs::metadata(&path).map_err(crate::err)?;
-    if current.len() != metadata.len() || current.modified().ok() != metadata.modified().ok() {
-        return Err("File changed while updating its cover".into());
-    }
-    match copy.persist(&path) {
-        Ok(_) => Ok(TagStatus::Written),
-        Err(e) if cfg!(windows) && matches!(e.error.raw_os_error(), Some(5 | 32 | 33)) => Ok(TagStatus::Busy),
-        Err(e) => Err(crate::err(e)),
+    use id3::{frame::{Picture, PictureType}, TagLike};
+    use crate::mp3_tags::{update, Update};
+    match update(path, |tag| {
+        tag.remove_picture_by_type(PictureType::CoverFront);
+        tag.add_frame(Picture {
+            picture_type: PictureType::CoverFront, mime_type: "image/jpeg".into(),
+            description: String::new(), data: jpeg.to_vec(),
+        });
+        true
+    })? {
+        Update::Busy => Ok(TagStatus::Busy),
+        _ => Ok(TagStatus::Written),
     }
 }
 

@@ -5,6 +5,7 @@ mod archive;
 mod shared_atmos;
 mod audio;
 mod covers;
+mod mp3_tags;
 mod crates;
 mod db;
 #[cfg(target_os = "linux")]

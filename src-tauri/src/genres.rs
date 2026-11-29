@@ -408,7 +408,8 @@ pub struct Accept {
     genre: String,
 }
 
-pub fn review(tx: &Connection, accept: &[Accept], reject: &[String]) -> R<()> {
+fn review(tx: &Connection, accept: &[Accept], reject: &[String]) -> R<BTreeMap<String, String>> {
+    let mut accepted = BTreeMap::new();
     for a in accept {
         let suggested: Option<(String, Option<String>)> = tx
             .query_row("SELECT genre, parent FROM genre_suggestions WHERE album_id=?1", [&a.album_id], |r| {
@@ -416,9 +417,9 @@ pub fn review(tx: &Connection, accept: &[Accept], reject: &[String]) -> R<()> {
             })
             .optional()
             .map_err(err)?;
-        let same = suggested.as_ref().is_some_and(|(g, _)| g.eq_ignore_ascii_case(a.genre.trim()));
-        let parent = suggested.as_ref().filter(|_| same).and_then(|(_, p)| p.as_deref());
-        let name = append_genre(tx, &a.genre, parent).map_err(err)?;
+        let Some((suggestion, parent)) = suggested else { continue };
+        let same = suggestion.eq_ignore_ascii_case(a.genre.trim());
+        let name = append_genre(tx, &a.genre, if same { parent.as_deref() } else { None }).map_err(err)?;
         tx.execute(
             "INSERT INTO album_genre(album_id, genre, source) VALUES(?1, ?2, ?3)
              ON CONFLICT(album_id) DO UPDATE SET genre=excluded.genre, source=excluded.source",
@@ -426,16 +427,73 @@ pub fn review(tx: &Connection, accept: &[Accept], reject: &[String]) -> R<()> {
         )
         .map_err(err)?;
         tx.execute("DELETE FROM genre_suggestions WHERE album_id=?1", [&a.album_id]).map_err(err)?;
+        accepted.insert(a.album_id.clone(), name);
     }
     for id in reject {
         tx.execute("DELETE FROM genre_suggestions WHERE album_id=?1", [id]).map_err(err)?;
     }
-    Ok(())
+    Ok(accepted)
+}
+
+#[derive(Default, Serialize)]
+pub struct GenreTagReport {
+    written: usize,
+    unchanged: usize,
+    failed: usize,
+    first_error: Option<String>,
+}
+
+fn write_genre_tags(files: BTreeMap<String, String>) -> GenreTagReport {
+    use crate::mp3_tags::{update, Update};
+    use id3::TagLike;
+    let mut report = GenreTagReport::default();
+    for (file, genre) in files {
+        let path = std::path::Path::new(&file);
+        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp3")) { continue; }
+        let result = update(path, |tag| {
+            if tag.genre() == Some(genre.as_str()) { return false; }
+            tag.set_genre(&genre);
+            true
+        });
+        let error = match result {
+            Ok(Update::Written) => { report.written += 1; continue; }
+            Ok(Update::Unchanged) => { report.unchanged += 1; continue; }
+            Ok(Update::Busy) => "File is in use or access was denied".to_string(),
+            Err(error) => error,
+        };
+        report.failed += 1;
+        report.first_error.get_or_insert_with(|| format!("{file}: {error}"));
+    }
+    report
+}
+
+#[derive(Serialize)]
+pub struct ReviewResult {
+    state: GenreState,
+    tags: Option<GenreTagReport>,
 }
 
 #[tauri::command]
-pub fn genre_review(app: AppHandle, state: State<'_, AppState>, accept: Vec<Accept>, reject: Vec<String>) -> R<GenreState> {
-    edit(app, &state, &BTreeMap::new(), |tx| review(tx, &accept, &reject))
+pub async fn genre_review(app: AppHandle, accept: Vec<Accept>, reject: Vec<String>, write_mp3_tags: Option<bool>) -> R<ReviewResult> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let write = write_mp3_tags == Some(true) && !accept.is_empty();
+        // Covers and genres both replace a tagged copy of the same MP3.
+        let _guard = if write { Some(state.cover_install.lock().map_err(err)?) } else { None };
+        let mut files = BTreeMap::new();
+        let result = edit(app.clone(), &state, &BTreeMap::new(), |tx| {
+            let accepted = review(tx, &accept, &reject)?;
+            if write {
+                for (album, genre) in accepted {
+                    for track in db::tracks(tx, &album).map_err(err)? {
+                        files.insert(track.path, genre.clone());
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(ReviewResult { state: result, tags: write.then(|| write_genre_tags(files)) })
+    }).await.map_err(err)?
 }
 
 #[tauri::command]
@@ -652,6 +710,39 @@ mod tests {
 
     fn genre(name: &str, parent: Option<&str>) -> Genre {
         Genre { name: name.into(), parent: parent.map(Into::into) }
+    }
+
+    #[test]
+    fn mp3_genre_updates_preserve_existing_tags_and_audio_and_report_partial_failure() {
+        use id3::{Tag, TagLike, frame::{Picture, PictureType}};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("track.MP3");
+        let audio = include_bytes!("../../assets/Muso_Needle_drop2.mp3");
+        std::fs::write(&path, audio).unwrap();
+        let mut tag = Tag::new();
+        tag.set_title("Original title");
+        tag.set_genre("Electronic");
+        tag.add_frame(Picture { mime_type:"image/jpeg".into(), picture_type:PictureType::CoverFront,
+            description:String::new(), data:vec![1,2,3] });
+        tag.write_to_path(&path, id3::Version::Id3v23).unwrap();
+        fn payload(path: &std::path::Path) -> Vec<u8> {
+            let data = std::fs::read(path).unwrap();
+            let size = data[6..10].iter().fold(0usize, |size, &b| (size << 7) | usize::from(b));
+            data[10 + size..].to_vec()
+        }
+        let before = payload(&path);
+        let files: BTreeMap<_,_> = ["track.MP3","missing.mp3","missing.flac"].into_iter()
+            .map(|n| (dir.path().join(n).to_string_lossy().into_owned(), "Drum & Bass".to_owned())).collect();
+        let report = write_genre_tags(files.clone());
+        assert_eq!((report.written, report.failed), (1,1));
+        assert!(report.first_error.unwrap().contains("missing.mp3"));
+        let tag = Tag::read_from_path(&path).unwrap();
+        assert_eq!(tag.genre(), Some("Drum & Bass"));
+        assert_eq!(tag.title(), Some("Original title"));
+        assert_eq!(tag.pictures().next().unwrap().data, [1,2,3]);
+        assert_eq!(tag.version(), id3::Version::Id3v23);
+        assert_eq!(payload(&path), before);
+        assert_eq!(write_genre_tags(files).unchanged, 1);
     }
 
     #[test]
