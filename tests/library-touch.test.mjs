@@ -44,6 +44,11 @@ beforeEach(async () => {
           return window.localVolume ?? 100;
         }
         if (command === 'remove_folder') { window.removedMusicFolder = args.path; return []; }
+        if (['seek_track', 'set_timeline'].includes(command)) {
+          (window.timelineCommands ??= []).push({command, ...args});
+          if (command === 'seek_track') return args.seconds;
+          return;
+        }
         if (command === 'play_track' || command === 'set_runout') {
           (window.audioCommands ??= []).push({command, ...args});
           return;
@@ -1249,6 +1254,73 @@ test('vinyl settings persist and select a single drop, change or finite runout a
   await page.evaluate(() => window.emitPlayback('track-ended', state.playing.playbackId));
   await page.waitForFunction(() => state.playing.ended);
   await page.locator('#runoutLabel').waitFor({state:'hidden'});
+});
+
+test('track timeline previews the drag, seeks once on release and keeps paused playback and stale tracks separate', async () => {
+  await page.evaluate(async () => {
+    window.testTracks = ['first','second'].map(path => ({path, title:path, duration:200}));
+    await openAlbum(state.albums[20]);
+  });
+  const slider = page.locator('#seekTrack');
+  assert.equal(await slider.isVisible(), false);
+  await page.evaluate(() => $('timelineEnabled').click());
+  await slider.waitFor();
+  await page.evaluate(async () => {
+    emitPlayback('track-position', [state.playing.playbackId, 42000, 200000]);
+    await togglePlay();
+  });
+  assert.equal(await slider.inputValue(), '42');
+  const box = await slider.boundingBox();
+  const x = ratio => box.x + box.width * ratio;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x(.25), y);
+  await page.mouse.down();
+  await page.waitForTimeout(85);
+  await page.mouse.move(x(.75), y);
+  assert.equal(await page.evaluate(() => window.timelineCommands.some(c => c.command === 'seek_track')), false);
+  await page.mouse.up();
+  const commands = await page.evaluate(() => window.timelineCommands);
+  const seeks = commands.filter(c => c.command === 'seek_track');
+  assert.equal(seeks.length, 1);
+  assert.ok(Math.abs(seeks[0].seconds - 150) <= 1);
+  assert.ok(await page.evaluate(() => state.playing.paused));
+  await slider.press('ArrowLeft');
+  assert.equal(await slider.evaluate(el => el.matches(':focus-visible')), true);
+  assert.equal(await page.locator('#trackTimeline .seek-rail').evaluate(el => getComputedStyle(el).outlineStyle), 'none');
+  assert.ok(Math.abs(Number(await slider.inputValue()) - (seeks[0].seconds - 5)) < 0.02);
+  const marker = page.locator('.seek-rail i');
+  await touch('touchStart', x(.5), 16, y);
+  await page.waitForFunction(() => document.querySelector('.seek-rail i').getBoundingClientRect().width >= 19.9);
+  await move(x(.4), 30, y);
+  assert.equal(await page.evaluate(() => window.timelineCommands.filter(c => c.command === 'seek_track').length), 2);
+  await up();
+  await page.waitForFunction(() => document.querySelector('.seek-rail i').getBoundingClientRect().width <= 2.1);
+  assert.ok(Math.abs(Number(await slider.inputValue()) - 80) <= 1);
+  await touch('touchStart', x(.2), 16, y);
+  await touch('touchCancel', null);
+  assert.equal(await marker.evaluate(el => el.closest('.touch-held') !== null), false);
+  assert.equal(await page.evaluate(() => window.timelineCommands.filter(c => c.command === 'seek_track').length), 3);
+  assert.ok(await page.evaluate(() => state.playing.paused));
+  await page.evaluate(async () => {
+    await togglePlay();
+    emitPlayback('track-position', [state.playing.playbackId, 146000, 200000, true]);
+  });
+  await page.waitForFunction(() => Number(seekTrack.value) > 146.04);
+  await page.evaluate(async () => {
+    await togglePlay();
+    emitPlayback('track-position', [state.playing.playbackId, 146100, 200000, false]);
+  });
+  await page.waitForTimeout(100);
+  assert.equal(await slider.inputValue(), '146.1');
+  await page.evaluate(async () => {
+    const old = state.playing.playbackId;
+    await next();
+    emitPlayback('track-position', [old, 80000, 200000]);
+  });
+  assert.equal(await slider.inputValue(), '0');
+  await page.evaluate(() => emitPlayback('runout-started', state.playing.playbackId));
+  await slider.waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(() => window.timelineCommands.filter(c => c.command === 'set_timeline').map(c => c.enabled)), [true,false]);
 });
 
 test('accepting the sleeve behind the playing album keeps its image at the handoff', async () => {

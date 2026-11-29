@@ -279,6 +279,7 @@
         </section>
         <section>
           <h3>Vinyl playback</h3>
+          <label class="pref-row"><span>Show track timeline</span><input type="checkbox" role="switch" id="timelineEnabled" /></label>
           <label class="pref-row"><span>Needle and groove sounds</span><input type="checkbox" role="switch" id="vinylSounds" /></label>
           <div class="pref-row vinyl-level">
             <label for="vinylVolume">Vinyl sound volume</label>
@@ -653,7 +654,13 @@
         <div id="runoutLabel" class="hidden" role="status">End groove</div>
         <nav id="alTrack" class="al-track" aria-label="Album tracks"></nav>
       </div>
-      <div class="controls chrome-soft">
+      <div class="transport">
+        <div id="trackTimeline" hidden>
+          <div class="seek-rail" aria-hidden="true"><i></i></div>
+          <output id="seekTime" aria-hidden="true"></output>
+          <input id="seekTrack" type="range" aria-label="Track position" aria-description="Click or drag to seek." min="0" max="1" step="0.01" value="0" />
+        </div>
+        <div class="controls chrome-soft">
         <button id="prevBtn" aria-label="Previous">
           <svg viewBox="0 0 24 24"><path d="M6 5v14" /><path d="M19 5l-10 7 10 7z" class="fill" /></svg>
         </button>
@@ -664,6 +671,7 @@
         <button id="nextBtn" aria-label="Next">
           <svg viewBox="0 0 24 24"><path d="M18 5v14" /><path d="M5 5l10 7-10 7z" class="fill" /></svg>
         </button>
+        </div>
       </div>
     </div>
     <button type="button" id="paintingCredit" aria-haspopup="dialog" aria-controls="promptDialog" hidden disabled><span id="paintingTitle"></span><span id="paintingByline"></span></button>
@@ -678,6 +686,7 @@
   <script src="spectrum.js"></script>
   <script src="heos.js"></script>
   <script src="player-volume.js"></script>
+  <script src="track-timeline.js"></script>
   <script src="crates.js"></script>
   <script src="genres.js"></script>
   <script src="sleeve-gestures.js"></script>

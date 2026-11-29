@@ -1322,7 +1322,7 @@ function drawWave(now) {
 function pointerRipple(e) {
   const album = $('album');
   if (!rippleToggle.checked || reducedMotion.matches || Number(strengthInput.value) === 0 ||
-      !album.classList.contains('showing-atmos') || e.target.closest('button, .popover, .controls, .al-track, #playerAudio')) return;
+      !album.classList.contains('showing-atmos') || e.target.closest('button, .popover, .transport, .al-track, #playerAudio')) return;
   const image = $('atmosPictures').querySelector('img.on');
   if (!image?.complete || !image.naturalWidth) return;
   const bounds = $('atmosPictures').getBoundingClientRect();
@@ -2128,6 +2128,7 @@ async function playIndex(i, lead = null, afterPlaybackId = null) {
   }
   if (p.advancing) ++albumRequest;
   Object.assign(p, { index: Math.max(0, i), paused: false, ended: false, inGroove: false, introDone: false, ending: false, playbackId: ++playbackId });
+  trackTimeline.sync();
   updateAtmosView();
   await invoke('play_track', { path: p.tracks[p.index].path, duration: p.tracks[p.index].duration, playbackId: p.playbackId,
     vinylLead: vinylSounds.checked ? lead : null, afterPlaybackId, lastTrack: p.index === p.tracks.length - 1, ...vinylTail(p) });
@@ -2257,12 +2258,20 @@ trackRail.addEventListener('keydown', (e) => {
 new ResizeObserver(() => centerTrack()).observe(trackRail);
 
 const miniMeter = createMiniMeter(invoke, listen, $('npBars'));
+const trackTimeline = createTrackTimeline(invoke, listen, () => {
+  const p = state.playing;
+  return state.view === 'album' && p && p.album.id === state.viewAlbum?.id && !p.ended ? p : null;
+}, (seconds, duration) => {
+  state.playing.ending = seconds >= duration - 2;
+  updateAtmosView();
+}, error => toast(String(error)));
 let npAlbum = null;
 function syncMini() {
   const p = state.playing;
   miniMeter.set(!!p && !p.paused && !p.ended && state.view === 'library', p?.playbackId);
 }
 function updatePlayUi() {
+  trackTimeline.sync();
   show($('runoutLabel'), !!state.playing?.inGroove);
   updateAtmosView();
   const p = state.playing;
@@ -2600,6 +2609,7 @@ function closeAlbum() {
   view.classList.add('leaving');
   state.view = 'library';
   state.viewAlbum = null;
+  trackTimeline.sync();
   show($('menuBtn'));
   syncMini();
   const finish = () => {
@@ -2621,7 +2631,7 @@ function poke() {
   $('album').classList.remove('idle');
   clearTimeout(idleTimer);
   idleTimer = setTimeout(() => {
-    if (promptDialog.open || paintingCredit.matches(':focus-visible')) return;
+    if (promptDialog.open || paintingCredit.matches(':focus-visible') || $('trackTimeline').matches('.dragging, :has(:focus-visible)')) return;
     if (state.view === 'album' && !coverPull && !coverStack.querySelector('.dragging') && !$('playerVolume').classList.contains('open') && $('albumMenu').classList.contains('hidden')) {
       $('album').classList.add('idle');
       inspectingCover = false;
@@ -2631,7 +2641,7 @@ function poke() {
 }
 for (const event of ['pointerdown', 'pointermove']) $('album').addEventListener(event, poke, {passive:true});
 $('album').addEventListener('click', (e) => {
-  if ($('album').classList.contains('showing-atmos') && !e.target.closest('button, .popover, .controls, .al-track, #playerAudio')) {
+  if ($('album').classList.contains('showing-atmos') && !e.target.closest('button, .popover, .transport, .al-track, #playerAudio')) {
     inspectingCover = true;
     updateAtmosView();
   }

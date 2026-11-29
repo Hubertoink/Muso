@@ -3,18 +3,19 @@ use rodio::{Decoder, OutputStream, Sink, Source};
 use std::fs::File;
 use std::io::BufReader;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::{atomic::{AtomicBool, AtomicU32, Ordering}, Arc, Mutex};
+use std::sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering}, Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 mod vinyl;
 mod output;
 pub(crate) use output::AudioBus;
 pub use vinyl::Lead;
-
 pub enum Cmd {
     Play { path: String, duration: Option<Duration>, id: u64, lead: Option<Lead>, after: Option<u64>, last_track: bool, runout_seconds: u32, change: bool },
     Runout(u64, u32, bool),
     VinylVolume(u8),
+    Timeline(bool),
+    Seek(u64, Duration, tokio::sync::oneshot::Sender<crate::R<f64>>),
     Pause,
     Resume,
     Stop,
@@ -29,7 +30,7 @@ pub struct Player {
 }
 
 fn music_source<S: Source<Item = i16>>(
-    source: S, library_duration: Option<Duration>, meter: Meter,
+    source: S, library_duration: Option<Duration>, offset: Duration, position: Arc<AtomicU64>, meter: Meter,
     spectrum_on: Arc<AtomicBool>, ending: Arc<AtomicBool>,
 ) -> impl Source<Item = i16> {
     let mut reveal_at = source.total_duration().filter(|d| !d.is_zero())
@@ -38,11 +39,25 @@ fn music_source<S: Source<Item = i16>>(
     // Count only music samples, excluding pauses and the vinyl lead-in.
     SpectrumTap::new(source, meter).track_position().periodic_access(Duration::from_millis(20), move |track| {
         track.inner_mut().set_enabled(spectrum_on.load(Ordering::Relaxed));
-        if reveal_at.is_some_and(|at| track.get_pos() >= at) {
+        let elapsed = offset + track.get_pos();
+        position.store(elapsed.as_millis() as u64, Ordering::Relaxed);
+        if reveal_at.is_some_and(|at| elapsed >= at) {
             ending.store(true, Ordering::Relaxed);
             reveal_at = None;
         }
     })
+}
+
+fn append_tail(sink: &Sink, started: &Arc<AtomicBool>, duration: &Arc<AtomicU32>,
+    armed: &Arc<AtomicBool>, changing: &Arc<AtomicBool>, volume: &Arc<AtomicU32>) {
+    let marker = started.clone();
+    sink.append(rodio::source::EmptyCallback::<i16>::new(Box::new(move || marker.store(true, Ordering::Relaxed))));
+    sink.append(vinyl::with_volume(vinyl::Groove::new(duration.clone()), volume));
+    sink.append(vinyl::with_volume(vinyl::Change::new(armed.clone(), changing.clone()), volume));
+}
+
+fn open_music(path: &str) -> crate::R<Decoder<BufReader<File>>> {
+    Decoder::new(BufReader::new(File::open(path).map_err(crate::err)?)).map_err(crate::err)
 }
 
 impl Player {
@@ -69,10 +84,16 @@ impl Player {
                 let mut change_armed = Arc::new(AtomicBool::new(false));
                 let mut change_started = Arc::new(AtomicBool::new(false));
                 let mut handing_off = false;
+                let mut media: Option<(String, Duration, bool)> = None;
+                let mut position = Arc::new(AtomicU64::new(0));
+                let mut timeline = false;
+                let mut last_position = None;
+                let mut tick = std::time::Instant::now();
                 loop {
                     let metering = spectrum_on.load(Ordering::Relaxed);
                     match rx.recv_timeout(Duration::from_millis(if metering || change_armed.load(Ordering::Relaxed) { 40 } else { 250 })) {
                         Ok(Cmd::Play { path, duration, id: playback_id, lead, after, last_track, runout_seconds, change }) => {
+                            media = None;
                             if let Err(e) = &local {
                                 if playback_bus.local() {
                                     let _ = app.emit("playback-error", (Some(playback_id), format!("No local audio device: {e}")));
@@ -83,16 +104,17 @@ impl Player {
                             let continuing = handing_off && after == Some(current_id) && sink.is_some();
                             let outgoing = if continuing { None } else { sink.take() };
                             handing_off = false;
-                            let opened = File::open(&path)
-                                .map_err(|e| e.to_string())
-                                .and_then(|f| Decoder::new(BufReader::new(f)).map_err(|e| e.to_string()));
-                            match opened {
+                            match open_music(&path) {
                                 Ok(src) => {
                                     let s = sink.take().unwrap_or_else(|| playback_bus.sink());
                                     meter = Meter::default();
                                     current_id = playback_id;
                                     track_ending = Arc::new(AtomicBool::new(false));
-                                    let source = music_source(src, duration, meter.clone(), spectrum_on.clone(), track_ending.clone());
+                                    let length = duration.filter(|d| !d.is_zero()).or_else(|| src.total_duration()).unwrap_or_default();
+                                    media = Some((path, length, last_track));
+                                    position = Arc::new(AtomicU64::new(0));
+                                    last_position = None;
+                                    let source = music_source(src, duration, Duration::ZERO, position.clone(), meter.clone(), spectrum_on.clone(), track_ending.clone());
                                     groove_duration = Arc::new(AtomicU32::new(runout_seconds));
                                     groove_started = Arc::new(AtomicBool::new(false));
                                     change_armed = Arc::new(AtomicBool::new(change && last_track));
@@ -104,14 +126,7 @@ impl Player {
                                     }
                                     s.append(source);
                                     if last_track {
-                                        let marker = Arc::clone(&groove_started);
-                                        s.append(rodio::source::EmptyCallback::<i16>::new(Box::new(move || {
-                                            marker.store(true, Ordering::Relaxed);
-                                        })));
-                                        let groove = vinyl::Groove::new(Arc::clone(&groove_duration));
-                                        let change = vinyl::Change::new(Arc::clone(&change_armed), Arc::clone(&change_started));
-                                        s.append(vinyl::with_volume(groove, &vinyl_volume));
-                                        s.append(vinyl::with_volume(change, &vinyl_volume));
+                                        append_tail(&s, &groove_started, &groove_duration, &change_armed, &change_started, &vinyl_volume);
                                     }
                                     s.play();
                                     if let Some(old) = outgoing {
@@ -140,6 +155,39 @@ impl Player {
                             }
                         }
                         Ok(Cmd::VinylVolume(percent)) => vinyl_volume.store(u32::from(percent), Ordering::Relaxed),
+                        Ok(Cmd::Timeline(enabled)) => {
+                            timeline = enabled;
+                            last_position = None;
+                        }
+                        Ok(Cmd::Seek(id, at, reply)) => {
+                            let result = (|| {
+                                let (path, length, last_track) = media.as_ref().ok_or("Track has ended")?;
+                                let old = sink.as_ref().filter(|s| !s.empty()).ok_or("Track has ended")?;
+                                if id != current_id || handing_off || length.is_zero() || groove_started.load(Ordering::Relaxed) {
+                                    return Err("Track has changed".into());
+                                }
+                                let offset = at.min(length.saturating_sub(Duration::from_millis(1)));
+                                let mut decoder = open_music(path)?;
+                                decoder.try_seek(offset).map_err(crate::err)?;
+                                let new = playback_bus.sink();
+                                new.pause();
+                                position = Arc::new(AtomicU64::new(offset.as_millis() as u64));
+                                track_ending = Default::default();
+                                groove_started = Default::default();
+                                change_started = Default::default();
+                                new.append(music_source(decoder, Some(*length), offset, position.clone(), meter.clone(), spectrum_on.clone(), track_ending.clone()));
+                                if *last_track {
+                                    append_tail(&new, &groove_started, &groove_duration, &change_armed, &change_started, &vinyl_volume);
+                                }
+                                let paused = old.is_paused();
+                                old.stop();
+                                if !paused { new.play(); }
+                                sink = Some(new);
+                                last_position = None;
+                                Ok(offset.as_secs_f64())
+                            })();
+                            let _ = reply.send(result);
+                        }
                         Ok(Cmd::Pause) => {
                             if let Some(s) = &sink {
                                 s.pause();
@@ -151,6 +199,7 @@ impl Player {
                             }
                         }
                         Ok(Cmd::Stop) => {
+                            media = None;
                             if let Some(s) = sink.take() {
                                 s.stop();
                             }
@@ -159,33 +208,46 @@ impl Player {
                             spectrum_on.store(enabled, Ordering::Relaxed);
                             if let Ok(mut slot) = meter.lock() { slot.take(); }
                         }
-                        Err(RecvTimeoutError::Timeout) => {
-                            if track_ending.swap(false, Ordering::Relaxed) && sink.is_some() {
-                                let _ = app.emit("track-ending", current_id);
-                            }
-                            if change_started.swap(false, Ordering::Relaxed) {
-                                handing_off = true;
-                                let _ = app.emit("record-changing", current_id);
-                            }
-                            if groove_started.swap(false, Ordering::Relaxed) && groove_duration.load(Ordering::Relaxed) > 0 {
-                                let _ = app.emit("runout-started", current_id);
-                            }
-                            if metering && sink.as_ref().is_some_and(|s| !s.is_paused() && !s.empty()) {
-                                let levels = meter.lock().ok().and_then(|mut slot| slot.take());
-                                if let Some(levels) = levels {
-                                    let _ = app.emit("audio-spectrum", (current_id, levels));
-                                }
-                            }
-                            if !handing_off && sink.as_ref().is_some_and(|s| s.empty()) {
-                                sink = None;
-                                let _ = app.emit("track-ended", current_id);
-                            } else if sink.as_ref().is_some_and(|s| s.get_pos() >= Duration::from_secs(10)) {
-                                if let Some(id) = cover_intro.take() {
-                                    let _ = app.emit("cover-intro-ended", id);
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                    if tick.elapsed() >= Duration::from_millis(if metering || change_armed.load(Ordering::Relaxed) { 35 } else { 150 }) {
+                        tick = std::time::Instant::now();
+                        if timeline {
+                            if let Some((_, length, _)) = &media {
+                                let ms = position.load(Ordering::Relaxed);
+                                let running = ms > 0 && sink.as_ref().is_some_and(|s| !s.is_paused());
+                                if last_position != Some((ms / 150, running)) {
+                                    last_position = Some((ms / 150, running));
+                                    let _ = app.emit("track-position", (current_id, ms, length.as_millis() as u64, running));
                                 }
                             }
                         }
-                        Err(RecvTimeoutError::Disconnected) => break,
+                        if track_ending.swap(false, Ordering::Relaxed) && sink.is_some() {
+                            let _ = app.emit("track-ending", current_id);
+                        }
+                        if change_started.swap(false, Ordering::Relaxed) {
+                            handing_off = true;
+                            let _ = app.emit("record-changing", current_id);
+                        }
+                        if groove_started.load(Ordering::Relaxed) && media.take().is_some() {
+                            if groove_duration.load(Ordering::Relaxed) > 0 { let _ = app.emit("runout-started", current_id); }
+                        }
+                        if metering && sink.as_ref().is_some_and(|s| !s.is_paused() && !s.empty()) {
+                            let levels = meter.lock().ok().and_then(|mut slot| slot.take());
+                            if let Some(levels) = levels {
+                                let _ = app.emit("audio-spectrum", (current_id, levels));
+                            }
+                        }
+                        if !handing_off && sink.as_ref().is_some_and(|s| s.empty()) {
+                            sink = None;
+                            media = None;
+                            let _ = app.emit("track-ended", current_id);
+                        } else if sink.as_ref().is_some_and(|s| s.get_pos() >= Duration::from_secs(10)) || position.load(Ordering::Relaxed) >= 10_000 {
+                            if let Some(id) = cover_intro.take() {
+                                let _ = app.emit("cover-intro-ended", id);
+                            }
+                        }
                     }
                 }
             })
@@ -218,13 +280,31 @@ mod tests {
         use super::*;
         let ending = Arc::new(AtomicBool::new(false));
         let samples = rodio::buffer::SamplesBuffer::new(2, 1000, vec![0i16; 10000]);
-        let mut music = music_source(samples, None, Meter::default(), Default::default(), ending.clone());
+        let mut music = music_source(samples, None, Duration::ZERO, Default::default(), Meter::default(), Default::default(), ending.clone());
         assert_eq!(music.by_ref().take(6000).count(), 6000);
         assert!(!ending.load(Ordering::Relaxed));
         music.next();
         assert!(ending.swap(false, Ordering::Relaxed));
         assert_eq!(music.count(), 3999);
         assert!(!ending.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn seeking_an_mp3_starts_its_clock_at_the_requested_offset_and_pausing_freezes_it() {
+        use super::*;
+        let mut decoder = Decoder::new(Cursor::new(include_bytes!("../../assets/Muso_Needle_drop2.mp3").as_slice())).unwrap();
+        let at = Duration::from_millis(200);
+        decoder.try_seek(at).unwrap();
+        let clock = Arc::new(AtomicU64::new(200));
+        let source = music_source(decoder, None, at, clock.clone(), Meter::default(), Default::default(), Default::default());
+        let (sink, mut output) = Sink::new_idle();
+        sink.pause();
+        sink.append(source);
+        output.by_ref().take(8000).for_each(drop);
+        assert_eq!(clock.load(Ordering::Relaxed), 200);
+        sink.play();
+        output.take(12000).for_each(drop);
+        assert!(clock.load(Ordering::Relaxed) > 250);
     }
 
     #[test]

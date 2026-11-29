@@ -304,6 +304,19 @@ async fn play_track(app: AppHandle, state: State<'_, AppState>, path: String, du
 }
 
 #[tauri::command]
+fn set_timeline(state: State<'_, AppState>, enabled: bool) {
+    state.player.send(audio::Cmd::Timeline(enabled));
+}
+
+#[tauri::command]
+async fn seek_track(state: State<'_, AppState>, playback_id: u64, seconds: f64) -> R<f64> {
+    let at = std::time::Duration::try_from_secs_f64(seconds).map_err(err)?;
+    let (reply, result) = tokio::sync::oneshot::channel();
+    state.player.send(audio::Cmd::Seek(playback_id, at, reply));
+    result.await.map_err(err)?
+}
+
+#[tauri::command]
 fn set_vinyl_volume(state: State<'_, AppState>, percent: u8) {
     state.player.send(audio::Cmd::VinylVolume(percent.min(100)));
 }
@@ -667,6 +680,7 @@ fn main() {
             has_openai_key,
             get_tracks,
             play_track,
+            set_timeline, seek_track,
             set_runout,
             set_vinyl_volume,
             set_spectrum_enabled,

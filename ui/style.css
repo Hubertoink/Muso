@@ -729,6 +729,41 @@ body:has(#coverConfirm[open]) #coverSearchStatus { visibility: hidden; }
 .al-track .n { font-family: var(--mono); font-size: 11px; color: var(--ink-faint); margin-right: 10px; }
 
 .controls { display: flex; align-items: center; gap: 34px; }
+.transport { display: grid; justify-items: center; }
+#trackTimeline {
+  --played: 0%; position: relative; width: min(320px, 72vw); height: 44px;
+  opacity: 1; transition: opacity .7s var(--ease); user-select: none;
+}
+#trackTimeline[hidden] { display: none; }
+#trackTimeline.end-groove { opacity: 0; visibility: hidden; transition: opacity .24s, visibility 0s .24s; }
+#album:has(#trackTimeline:not([hidden])) .stage { gap: 1.4vh; }
+#album.showing-atmos.idle #trackTimeline { opacity: 0; }
+.seek-rail {
+  position: absolute; inset: 50% 0 auto; height: 2px; border-radius: 1px;
+  background: linear-gradient(to right, var(--ink) var(--played), rgb(190 187 182 / .38) var(--played));
+  box-shadow: 0 1px 3px #1119;
+}
+.seek-rail i {
+  position: absolute; left: var(--played); top: 50%; transform: translate(-50%, -50%);
+  width: 2px; height: 8px; border-radius: 2px; background: var(--ink);
+  transition: width 160ms var(--ease), height 160ms var(--ease), border-radius 160ms, background-color 160ms;
+}
+#seekTrack { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; touch-action: none; }
+#seekTime {
+  position: absolute; bottom: 29px; left: clamp(48px, var(--played), calc(100% - 48px)); transform: translateX(-50%);
+  padding: 3px 7px; border-radius: 6px; white-space: nowrap; font: 11px var(--mono); color: var(--ink);
+  background: rgb(17 17 16 / .7); backdrop-filter: blur(8px); pointer-events: none; opacity: 0;
+  transition: opacity 160ms ease-out;
+}
+#trackTimeline:is(.dragging, :has(:focus-visible)) #seekTime, .can-hover #trackTimeline:hover #seekTime { opacity: 1; }
+#trackTimeline:is(.dragging, :has(:focus-visible)) .seek-rail i, .can-hover #trackTimeline:hover .seek-rail i {
+  height: 12px; background: var(--accent);
+}
+#trackTimeline.dragging.touch-held .seek-rail i { width: 20px; height: 20px; border-radius: 50%; }
+#trackTimeline.dragging.touch-held #seekTime { bottom: 36px; }
+@media (prefers-reduced-motion: reduce) {
+  #trackTimeline, #trackTimeline.end-groove, #seekTime, .seek-rail i { transition: none; }
+}
 .controls button { opacity: var(--motion-opacity); width: 44px; height: 44px; display: grid; place-items: center; --motion-opacity: .7; transition: --motion-opacity .25s, transform .25s var(--ease); }
 :where(.can-hover) .controls button:hover { --motion-opacity: 1; }
 .controls button:active { transform: scale(0.92); }
