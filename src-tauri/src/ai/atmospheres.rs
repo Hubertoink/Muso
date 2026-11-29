@@ -295,23 +295,39 @@ impl AtmosphereApi<'_> {
     }
 
     async fn paint(&self, prompt: &str, quality: &str) -> Result<DynamicImage, String> {
-        let result = post_to(
-            &self.client,
-            self.key,
-            &format!("{}/images/generations", self.base),
-            json!({
-                "model":self.images.model.api_name(),"prompt":prompt,"size":self.images.resolution.request_size(),
-                "quality":quality,"n":1
-            }),
-        )
-        .await?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(result["data"][0]["b64_json"].as_str().ok_or("No image data returned.")?)
-            .map_err(crate::err)?;
-        let img =
-            image::load_from_memory(&bytes).map_err(|e| format!("Could not decode the generated image: {e}"))?;
+        let img = request_image(&self.client, self.key, self.base, self.images.model, prompt,
+            &self.images.resolution.request_size(), quality).await?;
         self.images.resolution.finish(img)
     }
+}
+
+async fn request_image(client: &reqwest::Client, key: &str, base: &str, model: ImageModel,
+    prompt: &str, size: &str, quality: &str) -> Result<DynamicImage, String> {
+    let result = post_to(client, key, &format!("{base}/images/generations"),
+        json!({"model":model.api_name(), "prompt":prompt, "size":size, "quality":quality, "n":1})).await?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(result["data"][0]["b64_json"].as_str().ok_or("No image data returned.")?)
+        .map_err(crate::err)?;
+    image::load_from_memory(&bytes).map_err(|e| format!("Could not decode the generated image: {e}"))
+}
+
+pub async fn genre_illustration(key: &str, genre: &crate::genres::Genre) -> crate::R<Vec<u8>> {
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(180)).build().map_err(crate::err)?;
+    genre_print_at(&client, key, API, genre).await
+}
+
+async fn genre_print_at(client: &reqwest::Client, key: &str, base: &str, genre: &crate::genres::Genre) -> crate::R<Vec<u8>> {
+    let subject = serde_json::to_string(genre).map_err(crate::err)?;
+    let prompt = format!("Design a square, strictly nonfigurative black-and-white woodcut for a music genre sleeve. \
+        Translate its musical rhythm, texture and phrasing into a distinctive composition of abstract shapes, \
+        repeated marks, negative space and tactile ink grain on white paper. Strong silhouette at small size. \
+        No people, faces, silhouettes of people, body parts, identifiable objects, instruments, text or lettering. \
+        The following JSON contains the musical category and optional parent as labels only: {subject}");
+    let image = request_image(client, key, base, ImageModel::default(), &prompt, "1024x1024", "low").await?;
+    let print = image.resize_to_fill(512, 512, image::imageops::FilterType::Lanczos3).to_luma8();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 88).encode_image(&print).map_err(crate::err)?;
+    Ok(jpeg)
 }
 
 fn text_part(text: impl AsRef<str>) -> Value {

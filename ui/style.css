@@ -1100,6 +1100,19 @@ body:has(#crateTray.open) #crateDock { visibility: hidden; }
   padding-inline: 12px;
 }
 #indexGenres::-webkit-scrollbar { display: none; }
+#browseGenreCovers {
+  flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 0 9px; height: 32px;
+  color: var(--ink); background: rgb(255 255 255 / .045); border-radius: 999px;
+}
+#browseGenreCovers svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+#library { --genre-center: 44%; }
+#library:has(#indexSubs:not(.hidden)) #crate .sleeve { top: var(--genre-center); }
+#library:has(#indexSubs:not(.hidden)) #caption { top: calc(var(--genre-center) + var(--size) / 2 + 42px); }
+#libraryIndex:has(#indexSubs:not(.hidden)) {
+  display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto;
+  row-gap: 3px; z-index: 3; width: min(calc(100% - 120px), 900px);
+  bottom: calc(100% - var(--genre-center) + var(--size) / 2 + 6px);
+}
 #indexGenres button, #indexSubs button {
   flex: none; height: 30px; padding: 0 11px; border-radius: 999px; white-space: nowrap;
   letter-spacing: .04em; transition: color .2s, background .25s, transform .3s var(--ease);
@@ -1109,10 +1122,31 @@ body:has(#crateTray.open) #crateDock { visibility: hidden; }
 #indexGenres button[aria-current], #indexSubs button[aria-current] { color: var(--accent); background: rgba(255,90,31,.08); }
 #indexGenres button.unsorted { color: var(--ink-faint); font-style: italic; }
 #indexSubs {
-  position: absolute; left: 84px; right: 0; top: 100%; display: flex; flex-wrap: wrap; gap: 4px;
-  padding: 4px 12px 0; font-size: 11px; animation: rise .35s var(--ease);
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 3px; min-width: 0; max-height: 71px;
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #68655e transparent;
+  padding: 4px 5px; font-size: 12px;
 }
-#indexSubs button { height: 26px; color: var(--ink-faint); }
+#libraryIndex:has(#indexSubs:not(.hidden))::before {
+  content: ''; position: absolute; grid-area: 2 / 1 / 3 / -1; inset: -3px -10px;
+  z-index: -1; pointer-events: none; background: rgb(18 18 17 / .52);
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+  mask-image: linear-gradient(to right, transparent, black 24px, black calc(100% - 24px), transparent),
+              linear-gradient(to bottom, transparent, black 9px, black calc(100% - 9px), transparent);
+  mask-composite: intersect;
+}
+#indexSubs button { height: 30px; color: #e5e3dd; }
+#indexSubs button[aria-current] { color: #ffc6a7; background: rgb(255 110 48 / .15); }
+#indexSubs button:focus-visible { outline: 2px solid #ffc19d; outline-offset: -2px; }
+@media (prefers-reduced-motion: no-preference) {
+  #libraryIndex:has(#indexSubs:not(.hidden))::before { transition: opacity 130ms ease-out; }
+  #libraryIndex:has(#indexSubs[inert])::before { opacity: 0; }
+  #libraryIndex:has(#indexSubs:not(.hidden)) > :is(#indexMode, #newAlbums, #indexGenres, #browseGenreCovers) {
+    animation: genre-row-lift 170ms ease-out both;
+  }
+  #indexSubs:not(.hidden) { animation: subgenres-appear 150ms ease-out 145ms both; }
+  @keyframes genre-row-lift { from { translate: 0 9px; } to { translate: 0 0; } }
+  @keyframes subgenres-appear { from { opacity: 0; } to { opacity: 1; } }
+}
 #genreHint {
   position: absolute; right: 24px; bottom: 20px; z-index: 3;
   padding: 8px 14px; border-radius: 999px; border: 1px solid var(--ink-faint);
@@ -1120,9 +1154,18 @@ body:has(#crateTray.open) #crateDock { visibility: hidden; }
   animation: rise .6s var(--ease); transition: color .25s, border-color .25s;
 }
 :where(.can-hover) #genreHint:hover { color: var(--ink); border-color: var(--accent); }
+#newGenreDialog {
+  margin: auto; width: min(308px, 84vw); color: var(--ink);
+}
+#newGenreDialog::backdrop {
+  background: rgb(8 8 8 / .66); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+}
+#newAlbumGenreForm { display: grid; gap: 16px; }
+#newGenreTitle { font-size: 18px; }
+.genre-form-actions { display: flex; align-items: center; justify-content: flex-end; gap: 20px; }
 #albumGenreInput {
-  display: block; width: calc(100% - 28px); margin: 6px 14px 8px; padding: 7px 10px;
-  background: #111110; border: 1px solid #41413e; border-radius: 5px; outline: none; font-size: 13px;
+  width: 100%; padding: 10px; color: var(--ink); background: #151514;
+  border: 1px solid #41413e; border-radius: 5px; outline: none; font: inherit;
 }
 #albumGenreInput:focus { border-color: var(--accent); }
 
@@ -1247,7 +1290,10 @@ body:has(#crateTray.open) #crateDock { visibility: hidden; }
 :where(.can-hover) .rno:hover { color: var(--accent); background: rgba(255,90,31,.12); }
 #genresPage { color-scheme: dark; }
 #genreBoard, .genre-scroll, #reviewList { scrollbar-width: thin; scrollbar-color: rgba(232,230,225,.18) transparent; }
-#indexGenres { cursor: grab; touch-action: pan-x; }
+#indexGenres { cursor: grab; touch-action: none; }
+:is(#crate, .card-canvas, #indexGenres), :is(#crate, .card-canvas, #indexGenres) * {
+  -webkit-user-select: none; user-select: none;
+}
 #indexGenres.dragging { cursor: grabbing; }
 #indexGenres.dragging button { pointer-events: none; }
 
@@ -1324,31 +1370,38 @@ body:has(#crateTray.open) #crateDock { visibility: hidden; }
 .image-tools { display: flex; gap: 22px; margin-top: 10px; }
 #imageStatus { margin-top: 12px; }
 .library-dialog button, .library-dialog select { min-height: 44px; }
-#personaPicker button { min-height: 44px; }
-#personaCanvas {
+:is(#personaPicker, #genrePicker) button { min-height: 44px; }
+.print-canvas {
   --size: min(44vh, 61vw, 330px); --card-height: calc(var(--size) * 1.33);
   height: calc(var(--card-height) + 34px); isolation: isolate;
 }
-#personaCanvas .sleeve {
+.print-canvas .sleeve {
   height: var(--card-height); margin-top: calc(var(--card-height) / -2);
   display: flex; flex-direction: column;
   padding: calc(var(--size) * .055); text-align: left; background: #f6f2e9; color: #282720;
   border: 0; border-radius: 5px;
 }
-#personaCanvas .sleeve[hidden] { display: none; }
-#personaCanvas [aria-pressed=true]::before {
+.print-canvas .sleeve[hidden] { display: none; }
+.print-canvas [aria-pressed=true]::before {
   content: '✓'; position: absolute; top: 6px; right: 10px; color: #635544; font-size: 16px;
 }
-#personaCanvas img {
+.print-canvas > .sleeve > img {
   flex: 1; min-height: 0; width: 100%; height: 0; object-fit: contain; mix-blend-mode: multiply;
 }
-#personaCanvas strong {
+.print-canvas strong {
   margin: 8px 0 5px; padding-top: 8px; border-top: 1px solid #a8a396; width: 100%;
   font: 500 clamp(17px, 2.8vh, 26px)/1.1 Georgia, serif;
 }
-#personaCanvas .sleeve span { font-size: clamp(12px, 1.65vh, 15px); line-height: 1.35; color: #4c493f; }
-#personaCaption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-#personaCanvas:focus-visible + .style-navigation .use-card { outline: 1px solid var(--ink); }
+.print-canvas .sleeve span { font-size: clamp(12px, 1.65vh, 15px); line-height: 1.35; color: #4c493f; }
+:is(#personaCaption, #genreCaption) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.print-canvas:focus-visible + .style-navigation .use-card { outline: 1px solid var(--ink); }
+#genreCanvas .sleeve { justify-content: center; }
+#genreCanvas strong { border-top: 0; padding-top: 0; margin-top: 12px; overflow-wrap: anywhere; }
+.genre-print {
+  flex: 0 1 auto; min-height: 0; aspect-ratio: 1; width: 100%;
+  background: url('genre-prints.webp') 0 0 / 600% 500% no-repeat; filter: grayscale(1);
+}
+.genre-print img { object-fit: cover; }
 .persona-modes { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; padding: 8px 12px 16px; }
 .persona-modes button { font-size: 13px; color: var(--ink-dim); }
 .persona-modes button[aria-pressed=true] { color: var(--ink); }

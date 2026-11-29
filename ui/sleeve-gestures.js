@@ -47,20 +47,22 @@ function settleSwipe(gesture, releasedAt, pos, navigate) {
 }
 
 
-function bindSleeveGestures(surface, motion, { spacing, lastIndex, hold, render, navigate, activate, filing }) {
+function bindSleeveGestures(surface, motion, { spacing, lastIndex, hold, render, navigate, activate, filing, tap, start }) {
   let drag = null;
 
   // WebKitGTK can emit kinetic wheel events after a touch swipe unless we claim touchstart.
   surface.addEventListener('touchstart', e => e.preventDefault(), { passive: false });
   surface.addEventListener('pointerdown', e => {
     if (drag || e.button !== 0 || !e.isPrimary || lastIndex() < 0) return;
-    const start = { pos: motion.pos, t: e.timeStamp };
+    e.preventDefault();
+    start?.();
+    const origin = { pos: motion.pos, t: e.timeStamp };
     const touch = e.pointerType === 'touch';
     drag = {
       id: e.pointerId, startX: e.clientX, startY: e.clientY, x: e.clientX, touch,
       indexDirection: touch && swipeDirection.value === 'opposite' ? 1 : -1,
-      sleeve: e.target.closest('.sleeve'), mode: 'pending', caught: motion.target !== motion.pos,
-      spacing: spacing(), direction: 0, extreme: start, samples: [start],
+      target: e.target, sleeve: e.target.closest('.sleeve'), mode: 'pending', caught: motion.target !== motion.pos,
+      spacing: spacing(), direction: 0, extreme: origin, samples: [origin],
     };
     motion.target = motion.pos;
     hold();
@@ -103,8 +105,9 @@ function bindSleeveGestures(surface, motion, { spacing, lastIndex, hold, render,
     surface.classList.remove('dragging');
     if (gesture.mode === 'file') filing.end(e.clientX, e.clientY, !released);
     if (released && gesture.mode === 'browse') settleSwipe(gesture, e.timeStamp, motion.pos, navigate);
-    else if (released && gesture.mode === 'pending' && !gesture.caught && gesture.sleeve &&
+    else if (released && gesture.mode === 'pending' && !gesture.caught && (tap || gesture.sleeve) &&
         Math.abs(e.clientX - gesture.startX) <= 6 && Math.abs(e.clientY - gesture.startY) <= 10) {
+      if (tap) { tap(gesture.target); return; }
       const i = Number(gesture.sleeve.dataset.index);
       if (i === Math.round(motion.pos)) activate(gesture.sleeve);
       else navigate(i);

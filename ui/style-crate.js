@@ -1,6 +1,6 @@
 'use strict';
 
-function createCardCrate(dialog, choose, prepare) {
+function createCardCrate(dialog, choose, prepare, onFocus) {
   const canvas = dialog.querySelector('.card-canvas');
   const cards = canvas.children;
   const previous = dialog.querySelector('.prev-card'), next = dialog.querySelector('.next-card');
@@ -8,6 +8,7 @@ function createCardCrate(dialog, choose, prepare) {
   const motion = { pos: 0, target: 0 };
   let size = 0;
   let frame = 0, wheel = 0;
+  let focusedCard;
 
   function paint() {
     for (let i = 0; i < cards.length; i++) {
@@ -16,6 +17,10 @@ function createCardCrate(dialog, choose, prepare) {
       if (!sleeve.hidden) positionSleeve(sleeve, i - motion.pos, size);
     }
     const index = Math.round(motion.target);
+    if (focusedCard !== cards[index]) {
+      focusedCard = cards[index];
+      onFocus?.(focusedCard.value);
+    }
     const label = cards[index].getAttribute('aria-label') || cards[index].value;
     if (caption.textContent !== label) caption.textContent = label;
     previous.disabled = index === 0;
@@ -42,6 +47,7 @@ function createCardCrate(dialog, choose, prepare) {
   next.onclick = () => navigate(motion.target + 1);
   dialog.querySelector('.use-card').onclick = () => choose(cards[Math.round(motion.target)].value);
   dialog.addEventListener('keydown', e => {
+    if (e.target.matches('input, textarea')) return;
     if (e.key === 'ArrowLeft') navigate(motion.target - 1);
     else if (e.key === 'ArrowRight') navigate(motion.target + 1);
     else if (e.key === 'Home') navigate(0);
@@ -101,10 +107,11 @@ function createCardCrate(dialog, choose, prepare) {
     frame = 0;
     gestures.reset();
   });
-  return { close, open(selected) {
+  return { close, open(selected, focus = selected) {
     dialog.showModal();
     if (!cards.length && prepare) prepare(canvas);
-    motion.pos = motion.target = Math.max(0, [...cards].findIndex(card => card.value === selected));
+    focusedCard = null;
+    motion.pos = motion.target = Math.max(0, [...cards].findIndex(card => card.value === focus));
     for (const [i, card] of [...cards].entries()) {
       card.dataset.index = i;
       card.tabIndex = -1;

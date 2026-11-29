@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { after, before, beforeEach, afterEach, test } from 'node:test';
 import { chromium } from 'playwright-core';
 
@@ -54,7 +55,14 @@ beforeEach(async () => {
           (window.coverSteps ??= []).push(args.step);
           return window.coverReplies?.[args.step.type] ?? window.coverResult;
         }
-        if (command === 'genre_state') return {genres:[{name:'Electronic', parent:null}], albums:{}, suggestions:0};
+        if (command === 'genre_state') return window.testGenreState ?? {genres:[{name:'Electronic', parent:null}], albums:{}, suggestions:0};
+        if (command === 'set_album_genre') {
+          (window.genreAssignments ??= []).push(args);
+          const s = window.testGenreState;
+          if (args.genre && !s.genres.some(g => g.name === args.genre)) s.genres.push({name: args.genre, parent: null});
+          s.albums[args.albumId] = {genre: args.genre, origin: args.genre ? 'user' : 'none'};
+          return structuredClone(s);
+        }
         if (command === 'genre_inventory') return {tags:[], broad:[], records:albums.length, untagged:albums.length};
         if (command === 'genre_classify') {
           window.sortRequest = args;
@@ -150,7 +158,7 @@ test('cover lookup distinguishes missing artwork and reserves AI offers for an i
 test('MP3 cover writing is opt-in, persists, and reports tag errors after a cover upgrade', async () => {
   const run = async single => page.evaluate(async single => {
     window.coverResult = {status:'updated', file:'new.jpg', source:{provider:'Test'},
-      tags: single ? {written:2, failed:1, first_error:'locked.mp3'} : {}};
+      tags: single ? {written:2, queued:1, failed:1, first_error:'missing.mp3'} : {}};
     await findCovers([focused()], single);
     return window.coverRequest.writeMp3Covers;
   }, single);
@@ -161,7 +169,7 @@ test('MP3 cover writing is opt-in, persists, and reports tag errors after a cove
   await page.reload();
   await page.locator('#crate .sleeve').first().waitFor();
   assert.equal(await run(true), true);
-  assert.match(await page.locator('#coverProgress').textContent(), /2 MP3 tag\(s\) updated.*1 MP3 tag\(s\) failed.*locked.mp3/);
+  assert.match(await page.locator('#coverProgress').textContent(), /2 MP3 tag\(s\) updated.*1 MP3 file\(s\) busy.*retry automatically.*1 MP3 tag\(s\) failed.*missing.mp3/);
   assert.equal(await run(false), true);
 });
 
@@ -1361,7 +1369,7 @@ test('AI style is a default that an album can override, remember and restore', a
   assert.equal(await page.evaluate(() => localStorage.getItem('muso.style.' + state.viewAlbum.id)), null);
 });
 
-test('album choices align on the right and both galleries fade over the blurred player', async () => {
+test('album choices align on the right and their galleries fade over the blurred player', async () => {
   await page.locator('#crate .sleeve[data-index="20"]').click();
   await page.locator('#albumMenuBtn').click();
   const rightEdges = await page.locator('#albumMenu .style-field > :is(button, select)').evaluateAll(
@@ -1369,7 +1377,7 @@ test('album choices align on the right and both galleries fade over the blurred 
   assert.equal(rightEdges.length, 3);
   assert.ok(Math.max(...rightEdges) - Math.min(...rightEdges) < 1);
 
-  for (const id of ['albumStyle', 'albumPersona']) {
+  for (const id of ['albumStyle', 'albumPersona', 'albumGenre']) {
     const result = await page.locator('#' + id).evaluate(async trigger => {
       trigger.click();
       const dialog = document.getElementById(trigger.getAttribute('aria-controls'));
@@ -1396,6 +1404,169 @@ test('album choices align on the right and both galleries fade over the blurred 
     assert.equal(result.blur, 'blur(20px)');
     assert.ok(result.focused);
   }
+});
+
+async function genreFixture() {
+  await page.evaluate(() => {
+    const subs = ['Drum & Bass', 'House', 'IDM', 'Chip Music', 'Electro', 'Experimental', 'Trip Hop', 'Trance', 'Garage'];
+    const genres = [{name:'Jazz', parent:null}, {name:'Electronic', parent:null}, ...subs.map(name => ({ name, parent:'Electronic' }))];
+    const albums = Object.fromEntries(titleAlbums.map((a, i) => [a.id, {genre: i % 11 < 2 ? genres[i % 11].name : subs[i % 11 - 2], origin:'map'}]));
+    window.testGenreState = {genres, albums, suggestions:0, artwork:{}};
+    applyGenreState(structuredClone(window.testGenreState));
+  });
+}
+
+test('genre covers assign only on confirmation, add custom genres and restore automatic assignment', async () => {
+  await genreFixture();
+  await page.locator('#crate .sleeve[data-index="20"]').click();
+  await page.locator('#albumMenuBtn').click();
+  await page.locator('#albumGenre').click();
+  const dialog = page.locator('#genrePicker');
+  await page.locator('#genreCanvas').press('Home');
+  await page.locator('#genreCanvas').press('ArrowRight');
+  await page.locator('#genreCanvas').press('ArrowRight');
+  assert.equal(await page.locator('#genreCaption').textContent(), 'Electronic · Drum & Bass');
+  assert.equal(await page.locator('#genreCanvas [value="Drum & Bass"] strong').evaluate(t => getComputedStyle(t).borderTopWidth), '0px');
+  assert.equal(await page.evaluate(() => window.genreAssignments), undefined);
+  await dialog.locator('.use-card').click();
+  await dialog.waitFor({state:'hidden'});
+  assert.equal(await page.locator('#albumGenre').textContent(), 'Drum & Bass');
+  await page.locator('#albumGenre').click();
+  const canvasBefore = await page.locator('#genreCanvas').boundingBox();
+  await page.locator('#newAlbumGenre').click();
+  assert.deepEqual(await page.locator('#genreCanvas').boundingBox(), canvasBefore);
+  const modal = await page.locator('#newGenreDialog').boundingBox();
+  const viewport = page.viewportSize();
+  assert.ok(Math.abs(modal.x * 2 + modal.width - viewport.width) < 2 && Math.abs(modal.y * 2 + modal.height - viewport.height) < 2);
+  assert.equal(await page.locator('#newGenreDialog').evaluate(el => getComputedStyle(el, '::backdrop').backdropFilter), 'blur(16px)');
+  const panel = page.locator('#newGenreDialog');
+  assert.deepEqual(await panel.evaluate(el => {
+    const css = getComputedStyle(el);
+    return [css.backgroundColor, css.borderTopWidth, css.boxShadow, css.transitionProperty];
+  }), ['rgba(0, 0, 0, 0)', '0px', 'none', 'opacity']);
+  await panel.evaluate(el => Promise.allSettled(el.getAnimations().map(a => a.finished)));
+  await page.locator('#albumGenreInput').press('Escape');
+  await panel.waitFor({state:'hidden'});
+  assert.equal(await dialog.isVisible(), true);
+  await page.locator('#newAlbumGenre').click();
+  await page.locator('#albumGenreInput').fill('Cloud Jazz');
+  await page.locator('#albumGenreInput').press('Enter');
+  await dialog.waitFor({state:'hidden'});
+  assert.equal(await page.locator('#albumGenre').textContent(), 'Cloud Jazz');
+  await page.locator('#albumGenre').click();
+  assert.equal(await page.locator('#genreCaption').textContent(), 'Cloud Jazz');
+  await page.locator('#automaticGenre').click();
+  await dialog.waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(() => window.genreAssignments.map(a => a.genre)), ['Drum & Bass', 'Cloud Jazz', null]);
+});
+
+test('mouse drags reach both ends of genre covers and the genre strip without selecting text or assigning a genre', async () => {
+  await genreFixture();
+  await page.evaluate(() => {
+    const genres = Array.from({length: 24}, (_, i) => ({name: 'Genre ' + i, parent: null}));
+    const albums = Object.fromEntries(titleAlbums.map((a,i) => [a.id, {genre:genres[i % genres.length].name, origin:'map'}]));
+    applyGenreState({genres,albums,artwork:{},suggestions:0});
+  });
+  await page.locator('#indexMode').click();
+  await page.locator('#indexMode').click();
+  async function drag(x, to, y) {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(to, y, {steps:8});
+    await page.mouse.up();
+  }
+  const bar = await page.locator('#indexGenres').boundingBox();
+  const left = bar.x + 8, right = bar.x + bar.width - 8, y = bar.y + bar.height / 2;
+  for (let i=0; i<5; i++) await drag(left, right, y);
+  await page.waitForFunction(() => indexGenres.scrollLeft < 1);
+  for (let i=0; i<5; i++) await drag(right, left, y);
+  await page.waitForFunction(() => indexGenres.scrollWidth - indexGenres.clientWidth - indexGenres.scrollLeft < 2);
+  await page.locator('#browseGenreCovers').click();
+  await page.locator('#genreCanvas').press('Home');
+  await page.locator('#genreCanvas [value="Genre 0"] strong').waitFor({state:'visible'});
+  const title = await page.locator('#genreCanvas [value="Genre 0"] strong').boundingBox();
+  const row = title.y + title.height / 2;
+  for (let i=0; i<12; i++) await drag(820, 160, row);
+  await page.waitForFunction(() => document.querySelector('#genrePicker .next-card').disabled);
+  for (let i=0; i<12; i++) await drag(250, 950, row);
+  await page.waitForFunction(() => document.querySelector('#genrePicker .prev-card').disabled);
+  assert.equal(await page.evaluate(() => window.getSelection().toString()), '');
+  assert.equal(await page.evaluate(() => window.genreAssignments), undefined);
+});
+
+test('an open genre sleeve picks up its finished illustration without changing the selection', async () => {
+  await genreFixture();
+  await page.evaluate(() => {
+    window.testGenreState.artwork.Jazz = {id:17, status:'pending'};
+    applyGenreState(structuredClone(window.testGenreState));
+  });
+  await page.route('**/genre-art/17', route => route.fulfill({
+    path: fileURLToPath(new URL('../ui/genre-prints.webp', import.meta.url)),
+    contentType: 'image/webp',
+  }));
+  await page.locator('#crate .sleeve[data-index="20"]').click();
+  await page.locator('#albumMenuBtn').click();
+  await page.locator('#albumGenre').click();
+  await page.locator('#genreCanvas').press('Home');
+  const card = page.locator('#genreCanvas button[value="Jazz"]');
+  assert.equal(await card.locator('.genre-art-status').textContent(), 'Illustration queued');
+  await page.evaluate(() => window.emitPlayback('genre-illustration', {id:17,status:'ready'}));
+  await page.waitForFunction(() => document.querySelector('#genreCanvas [value="Jazz"] img')?.naturalWidth > 0);
+  assert.equal(await card.locator('.genre-art-status').isHidden(), true);
+  assert.equal(await page.locator('#genreCaption').textContent(), 'Jazz');
+  assert.equal(await page.evaluate(() => window.genreAssignments), undefined);
+});
+
+test('subgenres have their own readable row above the sleeves and library genre covers navigate without reassigning', async () => {
+  await page.setViewportSize({width:820,height:560});
+  await genreFixture();
+  await page.locator('#indexMode').click();
+  await page.locator('#indexMode').click();
+  const electronic = page.locator('#indexGenres button[data-name="Electronic"]');
+  if (!await electronic.evaluate(b => b.hasAttribute('aria-current'))) { await electronic.click(); await settled(); }
+  await electronic.click();
+  await page.waitForFunction(() => !indexSubs.classList.contains('hidden') &&
+    $('indexMode').getBoundingClientRect().top > $('counter').getBoundingClientRect().bottom);
+  const bounds = await page.locator('#indexSubs').evaluate(subs => ({
+    top: subs.getBoundingClientRect().top, bottom: subs.getBoundingClientRect().bottom,
+    genreBar: document.querySelector('#indexMode').getBoundingClientRect().top,
+    counter: document.querySelector('#counter').getBoundingClientRect().bottom,
+    cover: document.querySelector('#crate .sleeve[data-index="' + Math.round(state.pos) + '"]').getBoundingClientRect().top,
+    border: getComputedStyle(subs).borderTopWidth, blur: getComputedStyle(subs.parentElement, '::before').backdropFilter,
+    fg: getComputedStyle(subs.querySelector('button:not([aria-current])')).color,
+  }));
+  assert.ok(bounds.top >= 0 && bounds.bottom <= bounds.cover);
+  assert.ok(bounds.genreBar > bounds.counter);
+  assert.equal(bounds.border, '0px');
+  assert.equal(bounds.blur, 'blur(16px)');
+  assert.equal(bounds.fg, 'rgb(229, 227, 221)');
+  const animation = () => page.evaluate(() => [
+    getComputedStyle(indexGenres).animationName, getComputedStyle(indexSubs).animationName,
+  ]);
+  assert.deepEqual(await animation(), ['genre-row-lift', 'subgenres-appear']);
+  for (const name of ['Electronic', 'Jazz']) {
+    const fading = await page.locator('#indexGenres button[data-name="' + name + '"]').evaluate(button => {
+      button.click();
+      return indexSubs.inert && indexSubs.offsetHeight > 0 &&
+        indexSubs.getAnimations().some(animation => animation.effect.getKeyframes().at(-1).opacity === '0');
+    });
+    assert.ok(fading);
+    await page.waitForFunction(() => indexSubs.classList.contains('hidden') && libraryIndex.getAnimations().length > 0);
+    await settled();
+    if (name === 'Jazz') { await electronic.click(); await settled(); }
+    await electronic.click();
+    assert.equal(await electronic.getAttribute('aria-expanded'), 'true');
+  }
+  await page.emulateMedia({reducedMotion:'reduce'});
+  assert.deepEqual(await animation(), ['none', 'none']);
+  await page.locator('#browseGenreCovers').click();
+  await page.locator('#genreCanvas').press('End');
+  assert.equal(await page.locator('#genreCaption').textContent(), 'Electronic · Garage');
+  await page.locator('#genrePicker .use-card').click();
+  await page.locator('#genrePicker').waitFor({state:'hidden'});
+  await settled();
+  assert.equal(await page.evaluate(() => focused().genreSub), 'Garage');
+  assert.equal(await page.evaluate(() => window.genreAssignments), undefined);
 });
 
 test('artist portraits commission the selected persona per album and preserve the style', async () => {

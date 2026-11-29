@@ -60,6 +60,7 @@ const UNSORTED = 'Unsorted';
 let genreInfo = { genres: [], albums: {}, suggestions: 0 };
 const indexGenres = $('indexGenres'), indexSubs = $('indexSubs');
 let genreMarks = [], currentGroup, currentSub;
+let subgenreFade, genreRowReturn;
 let artistAlbums = [], titleAlbums = [];
 let preferredMember;
 let currentLetter;
@@ -169,12 +170,54 @@ function indexByGenre(albums) {
     b.dataset.index = m.index;
     b.dataset.name = m.name;
     b.ariaDescription = m.count + (m.count === 1 ? ' album' : ' albums') + (m.subs.length ? ' · click again for subgenres' : '');
+    if (m.subs.length) b.setAttribute('aria-controls', 'indexSubs');
     if (m.name === UNSORTED) b.classList.add('unsorted');
     return b;
   }));
   currentGroup = currentSub = undefined;
-  show(indexSubs, false);
+  showSubgenres(false);
   return out;
+}
+function showSubgenres(open) {
+  for (const b of indexGenres.querySelectorAll('[aria-controls]')) {
+    b.setAttribute('aria-expanded', String(open && b.dataset.name === currentGroup));
+  }
+  const wasOpen = !indexSubs.classList.contains('hidden') && !indexSubs.inert;
+  indexSubs.inert = !open;
+  if (open) {
+    subgenreFade?.cancel();
+    genreRowReturn?.cancel();
+    show(indexSubs, true);
+  } else if (wasOpen && reducedMotion.matches) {
+    show(indexSubs, false);
+  } else if (wasOpen) {
+    const bar = indexSubs.parentElement;
+    subgenreFade = indexSubs.animate([
+      {opacity: getComputedStyle(indexSubs).opacity}, {opacity: 0},
+    ], {duration: 130, easing: 'ease-out', fill: 'forwards'});
+    subgenreFade.onfinish = () => {
+      if (!indexSubs.inert) return;
+      const oldTop = indexGenres.getBoundingClientRect().top;
+      show(indexSubs, false);
+      subgenreFade.cancel();
+      const offset = oldTop - indexGenres.getBoundingClientRect().top;
+      if (offset && !reducedMotion.matches && indexGenres.offsetWidth) {
+        genreRowReturn = bar.animate([{translate: '0 ' + offset + 'px'}, {translate: '0 0'}],
+          {duration: 175, easing: 'ease-out'});
+      }
+    };
+  }
+}
+function markSubgenre() {
+  let active;
+  for (const b of indexSubs.children) {
+    const selected = b.dataset.name === (currentSub ?? '');
+    b.toggleAttribute('aria-current', selected);
+    if (selected) active = b;
+  }
+  if (active && !indexSubs.inert) {
+    active.scrollIntoView({block: 'nearest', inline: 'nearest'});
+  }
 }
 function markGenre(a) {
   if (indexMode() !== 'genre' || browsingNew) return;
@@ -186,17 +229,17 @@ function markGenre(a) {
       b.toggleAttribute('aria-current', on);
       if (on) active = b;
     }
-    if (active) indexGenres.scrollTo({ left: active.offsetLeft - indexGenres.clientWidth / 2 + active.offsetWidth / 2, behavior: 'smooth' });
-    if (!indexSubs.classList.contains('hidden')) renderSubs();
+    if (active && !genreBarGestures.active) indexGenres.scrollTo({ left: indexGenres.scrollLeft + active.getBoundingClientRect().left - indexGenres.getBoundingClientRect().left - (indexGenres.clientWidth - active.offsetWidth) / 2, behavior: 'smooth' });
+    if (!indexSubs.inert) renderSubs();
   }
   if (a.genreSub !== currentSub) {
     currentSub = a.genreSub;
-    for (const b of indexSubs.children) b.toggleAttribute('aria-current', b.dataset.name === (currentSub ?? ''));
+    markSubgenre();
   }
 }
 function renderSubs() {
   const m = genreMarks.find(x => x.name === currentGroup);
-  if (!m?.subs.length) { show(indexSubs, false); return; }
+  if (!m?.subs.length) { showSubgenres(false); return; }
   const all = document.createElement('button');
   all.type = 'button';
   all.textContent = 'All ' + m.name;
@@ -211,73 +254,53 @@ function renderSubs() {
     b.dataset.name = s.name;
     return b;
   }));
-  for (const b of indexSubs.children) b.toggleAttribute('aria-current', b.dataset.name === (currentSub ?? ''));
-  show(indexSubs);
+  showSubgenres(true);
+  markSubgenre();
 }
 // The genre bar scrolls with the wheel and can be dragged sideways; a drag never counts as a click.
-let barDrag = null, barGlide = 0;
-function glideBar(v) {
-  cancelAnimationFrame(barGlide);
-  const step = () => {
-    if (Math.abs(v) < .3) return;
-    indexGenres.scrollLeft -= v;
-    v *= .92;
-    barGlide = requestAnimationFrame(step);
-  };
-  barGlide = requestAnimationFrame(step);
-}
+const genreScroll = { pos: 0, target: 0 };
+// Use the same pointer capture, reversal tracking and release velocity as the record crate.
+const genreStep = 80;
+const genreBarGestures = bindSleeveGestures(indexGenres, genreScroll, {
+  start() {
+    indexGenres.scrollTo({left: indexGenres.scrollLeft, behavior: 'instant'});
+    genreScroll.pos = genreScroll.target = indexGenres.scrollLeft / genreStep;
+  },
+  spacing: () => genreStep,
+  lastIndex: () => Math.max(0, (indexGenres.scrollWidth - indexGenres.clientWidth) / genreStep),
+  hold() {},
+  render() { if (genreBarGestures.active) indexGenres.scrollLeft = genreScroll.pos * genreStep; },
+  navigate(pos) {
+    indexGenres.scrollTo({left: pos * genreStep, behavior: reducedMotion.matches ? 'instant' : 'smooth'});
+  },
+  tap: target => selectGenreMark(target.closest('button')),
+});
 indexGenres.addEventListener('wheel', e => {
   e.preventDefault();
-  e.stopPropagation();
-  cancelAnimationFrame(barGlide);
+  if (genreBarGestures.active) return;
   const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-  indexGenres.scrollLeft += e.deltaMode === 1 ? d * 30 : d;
-}, { passive: false });
-indexGenres.addEventListener('pointerdown', e => {
-  if (e.button !== 0) return;
-  cancelAnimationFrame(barGlide);
-  barDrag = { x: e.clientX, left: indexGenres.scrollLeft, last: e.clientX, v: 0, moved: false, id: e.pointerId };
-});
-indexGenres.addEventListener('pointermove', e => {
-  if (!barDrag || e.pointerId !== barDrag.id) return;
-  const dx = e.clientX - barDrag.x;
-  if (!barDrag.moved && Math.abs(dx) < 5) return;
-  if (!barDrag.moved) { barDrag.moved = true; indexGenres.setPointerCapture(e.pointerId); indexGenres.classList.add('dragging'); }
-  barDrag.v = e.clientX - barDrag.last;
-  barDrag.last = e.clientX;
-  indexGenres.scrollLeft = barDrag.left - dx;
-});
-function endBarDrag(e) {
-  if (!barDrag || e.pointerId !== barDrag.id) return;
-  const d = barDrag;
-  barDrag = null;
-  indexGenres.classList.remove('dragging');
-  if (!d.moved) return;
-  glideBar(d.v);
-  barDraggedAt = performance.now();
-}
-let barDraggedAt = 0;
-indexGenres.addEventListener('pointerup', endBarDrag);
-indexGenres.addEventListener('pointercancel', endBarDrag);
+  indexGenres.scrollLeft += d * (e.deltaMode === 1 ? 30 : e.deltaMode === 2 ? indexGenres.clientWidth : 1);
+}, {passive: false});
 indexGenres.addEventListener('click', e => {
-  if (performance.now() - barDraggedAt < 250) return;
-  const b = e.target.closest('button');
+  if (!e.detail && !e.pointerType) selectGenreMark(e.target.closest('button'));
+});
+function selectGenreMark(b) {
   if (!b || libraryGestures.active) return;
   if (browsingNew) leaveNew();
   if (b.dataset.name === currentGroup && genreMarks.find(m => m.name === currentGroup)?.subs.length) {
-    if (indexSubs.classList.contains('hidden')) renderSubs(); else show(indexSubs, false);
+    if (indexSubs.inert) renderSubs(); else showSubgenres(false);
     return;
   }
-  show(indexSubs, false);
+  showSubgenres(false);
   go(Number(b.dataset.index));
-  if (e.detail) b.blur();
-});
+}
 indexSubs.addEventListener('click', e => {
   const b = e.target.closest('button');
   if (!b || libraryGestures.active) return;
   go(Number(b.dataset.index));
   if (e.detail) b.blur();
 });
+new ResizeObserver(layout).observe(indexSubs);
 
 function indexAlbums(albums) {
   const mode = indexMode(), label = modeLabels[mode];
@@ -288,8 +311,9 @@ function indexAlbums(albums) {
   $('indexMode').setAttribute('aria-label', (mode === 'order' ? 'Crate order' : label + ' order') + '. ' + description);
   show(indexLetters, mode === 'artist' || mode === 'album');
   show(indexGenres, mode === 'genre');
+  show($('browseGenreCovers'), mode === 'genre' && albums.length > 0);
   if (mode === 'genre') return indexByGenre(albums);
-  show(indexSubs, false);
+  showSubgenres(false);
   if (mode === 'order') return albums;
   const byTitle = mode === 'album';
   indexLetters.setAttribute('aria-label', label + ' initials');
@@ -332,6 +356,13 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) remem
 function layout() {
   finishCrateMotion();
   state.size = Math.round(clamp(Math.min(window.innerHeight * 0.52, window.innerWidth * 0.36), 220, 640));
+  if (indexSubs.offsetHeight) {
+    // Keep the usual bottom edge of the record so its caption still fits in compact windows.
+    const center = window.innerHeight * .44, bottom = center + state.size / 2;
+    const top = Math.max(center - state.size / 2, 108 + indexSubs.offsetHeight);
+    state.size = Math.max(160, Math.round(bottom - top));
+    $('library').style.setProperty('--genre-center', (top + state.size / 2) + 'px');
+  }
   document.documentElement.style.setProperty('--size', state.size + 'px');
   render();
 }
@@ -940,43 +971,31 @@ function announceUnsorted(before) {
   show($('genreHint'));
 }
 
-// Album menu: your own genre for this record.
+// The library jumps to the first record in a genre. The album menu edits one record.
 function fillAlbumGenre(a) {
-  const select = $('albumGenre');
   const g = genreInfo.albums[a.id];
-  const own = g?.origin === 'user' ? g.genre : '';
-  select.replaceChildren(new Option(own ? 'Automatic (tags & AI)' : 'Automatic · ' + (g?.genre || 'unsorted'), ''));
-  const tops = genreInfo.genres.filter(x => !x.parent);
-  for (const t of tops) {
-    select.append(new Option(t.name, t.name, false, t.name === own));
-    for (const k of genreInfo.genres.filter(x => x.parent === t.name)) select.append(new Option('\u2003' + k.name, k.name, false, k.name === own));
-  }
-  if (own && !genreInfo.genres.some(x => x.name === own)) select.append(new Option(own, own, false, true));
-  select.append(new Option('New genre…', '__new'));
-  select.value = own;
-  show($('albumGenreInput'), false);
+  $('albumGenre').textContent = g?.origin === 'user' ? g.genre : 'Automatic · ' + (g?.genre || 'unsorted');
 }
-async function chooseAlbumGenre(genre) {
-  const a = state.viewAlbum;
-  if (!a) return;
-  try {
-    applyGenreState(await invoke('set_album_genre', { albumId: a.id, genre: genre || null }));
-    toast(genre ? 'Genre set to ' + genre : 'Genre follows tags and AI again');
-  } catch (e) { toast(String(e), 5000); fillAlbumGenre(a); }
-}
-$('albumGenre').addEventListener('change', e => {
-  if (e.target.value === '__new') {
-    const input = $('albumGenreInput');
-    input.value = '';
-    show(input);
-    input.focus();
-    return;
-  }
-  chooseAlbumGenre(e.target.value);
+const genrePicker = createGenrePicker({
+  getInfo: () => genreInfo,
+  async assign(albumId, name) {
+    applyGenreState(await invoke('set_album_genre', { albumId, genre: name || null }));
+    toast(name ? 'Genre set to ' + name : 'Genre follows tags and AI again');
+  },
+  browse(index) {
+    if (browsingNew) leaveNew();
+    go(index);
+  },
 });
-$('albumGenreInput').addEventListener('keydown', e => {
-  if (e.key === 'Enter' && e.target.value.trim()) { e.preventDefault(); chooseAlbumGenre(e.target.value.trim()); }
-  else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (state.viewAlbum) fillAlbumGenre(state.viewAlbum); }
+$('albumGenre').addEventListener('click', () => {
+  if (!state.viewAlbum) return;
+  $('albumGenre').focus({preventScroll: true});
+  genrePicker.album(state.viewAlbum.id);
+});
+$('browseGenreCovers').addEventListener('click', () => {
+  if (browsingNew) leaveNew();
+  $('browseGenreCovers').focus({preventScroll: true});
+  genrePicker.library(genreMarks, currentSub || currentGroup);
 });
 
 async function boot() {
@@ -1348,6 +1367,7 @@ listen('cover-search-progress', ({ payload }) => {
   $('coverProgress').textContent = currentCoverSearch.label + ' · ' + payload.message;
   renderCoverSearchStatus();
 });
+listen('cover-tag-result', ({payload}) => toast(payload, 5000));
 
 function applyCover(id, file) {
   const updated = new Set();
@@ -1482,7 +1502,7 @@ async function findCovers(albums, single = false) {
   $('findAlbumCover').disabled = true;
   let checked = 0, updated = 0, ambiguous = 0, failed = 0, consecutiveErrors = 0;
   let lastError = '';
-  let tagsWritten = 0, tagsFailed = 0, firstTagError = '';
+  let tagsWritten = 0, tagsQueued = 0, tagsFailed = 0, firstTagError = '';
   const messages = {
     updated: 'Cover updated',
     already_large_enough: 'Front cover found. Keeping your current resolution.',
@@ -1508,6 +1528,7 @@ async function findCovers(albums, single = false) {
           updated++;
           resultMessage += ' · ' + result.source.provider;
           tagsWritten += result.tags?.written || 0;
+          tagsQueued += result.tags?.queued || 0;
           tagsFailed += result.tags?.failed || 0;
           firstTagError ||= result.tags?.first_error || '';
         }
@@ -1524,6 +1545,7 @@ async function findCovers(albums, single = false) {
     let summary = `${checked} of ${albums.length} checked · ${updated} updated`;
     if (ambiguous) summary += ` · ${ambiguous} with multiple editions`;
     const tagSummary = (tagsWritten ? ` · ${tagsWritten} MP3 tag(s) updated` : '') +
+      (tagsQueued ? ` · ${tagsQueued} MP3 file(s) busy. Muso will retry automatically.` : '') +
       (tagsFailed ? ` · ${tagsFailed} MP3 tag(s) failed. ${firstTagError}` : '');
     if (single && currentCoverSearch) {
       summary = (failed ? lastError : resultMessage) + tagSummary;
@@ -1644,6 +1666,7 @@ personaPicker.querySelector('.persona-modes').addEventListener('click', e => {
 });
 
 async function showStyle(id) {
+  genrePicker.albumChanged(id);
   if (stylePicker.open && styleAlbum !== id) styleCrate.close();
   if (personaPicker.open && styleAlbum !== id) personaCrate.close();
   styleAlbum = id;
@@ -3009,7 +3032,7 @@ window.addEventListener('keydown', (e) => {
     if (!e.repeat) toggleFullscreen();
     return;
   }
-  if ($('coverConfirm').open || stylePicker.open || personaPicker.open || (e.target.closest('.style-trigger') && [' ', 'Enter'].includes(e.key))) return;
+  if ($('coverConfirm').open || document.querySelector('.card-picker[open]') || (e.target.closest('.style-trigger') && [' ', 'Enter'].includes(e.key))) return;
   if (e.key === 'Escape' && !$('eq').classList.contains('hidden')) {
     $('eq').querySelector('.close').click();
     return;

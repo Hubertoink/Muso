@@ -27,6 +27,32 @@ fn read_request(stream: &TcpStream) -> Option<Value> {
     Some(serde_json::from_slice(&bytes).unwrap())
 }
 
+#[test]
+fn genre_sleeves_request_abstract_art_and_save_a_monochrome_print() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let body = read_request(&stream).unwrap();
+        assert_eq!(body["size"], "1024x1024");
+        assert_eq!(body["n"], 1);
+        let prompt = body["prompt"].as_str().unwrap();
+        for text in ["nonfigurative", "No people", "Dub Techno", "Electronic"] { assert!(prompt.contains(text)); }
+        let mut color = Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(32, 48, image::Rgb([123, 65, 20])).write_to(&mut color, image::ImageFormat::Png).unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(color.into_inner());
+        let reply = json!({"data":[{"b64_json":encoded}]}).to_string();
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+    });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let genre = crate::genres::Genre { name: "Dub Techno".into(), parent: Some("Electronic".into()) };
+    let bytes = tauri::async_runtime::block_on(genre_print_at(&client, "test", &base, &genre)).unwrap();
+    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).unwrap();
+    assert_eq!((image.width(), image.height()), (512, 512));
+    assert_eq!(image.color(), image::ColorType::L8);
+    server.join().unwrap();
+}
+
 /// Each verdict is (near_duplicate, grounded, craft_ok). An empty `expected` means the set must fail.
 fn run_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, bool, bool)], expected_paints: usize, expected: &[&str]) {
     run_styled_case(with_cover, allow_repaint, verdicts, expected_paints, expected, None, PersonaChoice::Off, ImageSettings::default());

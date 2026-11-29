@@ -709,18 +709,25 @@ pub fn install(
 pub struct TagWrites {
     written: usize,
     failed: usize,
+    queued: usize,
     first_error: Option<String>,
 }
 
-pub fn write_mp3_covers(tracks: &[db::Track], art: &Path) -> TagWrites {
+pub fn write_mp3_covers(tracks: &[db::Track], art: &Path, mut defer: impl FnMut(&str) -> R<()>) -> TagWrites {
     let mut report = TagWrites::default();
     let mut jpeg = None;
     for track in tracks {
         let path = Path::new(&track.path);
         if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp3")) { continue; }
         let bytes = jpeg.get_or_insert_with(|| std::fs::read(art).map_err(crate::err));
-        match bytes.as_ref().map_err(Clone::clone).and_then(|bytes| write_front_cover(path, bytes)) {
-            Ok(()) => report.written += 1,
+        let result = bytes.as_ref().map_err(Clone::clone).and_then(|bytes| write_front_cover(path, bytes))
+            .and_then(|status| {
+                if status == TagStatus::Busy { defer(&track.path)?; }
+                Ok(status)
+            });
+        match result {
+            Ok(TagStatus::Written) => report.written += 1,
+            Ok(TagStatus::Busy) => report.queued += 1,
             Err(error) => {
                 report.failed += 1;
                 report.first_error.get_or_insert_with(|| format!("{}: {error}", path.display()));
@@ -730,7 +737,10 @@ pub fn write_mp3_covers(tracks: &[db::Track], art: &Path) -> TagWrites {
     report
 }
 
-fn write_front_cover(path: &Path, jpeg: &[u8]) -> R<()> {
+#[derive(PartialEq, Eq, Debug)]
+enum TagStatus { Written, Busy }
+
+fn write_front_cover(path: &Path, jpeg: &[u8]) -> R<TagStatus> {
     use id3::{frame::{Picture, PictureType}, Tag, TagLike};
     use lofty::config::ParseOptions;
     use lofty::file::AudioFile;
@@ -763,8 +773,60 @@ fn write_front_cover(path: &Path, jpeg: &[u8]) -> R<()> {
     if current.len() != metadata.len() || current.modified().ok() != metadata.modified().ok() {
         return Err("File changed while updating its cover".into());
     }
-    copy.persist(&path).map_err(crate::err)?;
-    Ok(())
+    match copy.persist(&path) {
+        Ok(_) => Ok(TagStatus::Written),
+        Err(e) if cfg!(windows) && matches!(e.error.raw_os_error(), Some(5 | 32 | 33)) => Ok(TagStatus::Busy),
+        Err(e) => Err(crate::err(e)),
+    }
+}
+
+#[cfg(windows)]
+pub fn resume_tag_writes(app: tauri::AppHandle) {
+    use tauri::{Emitter, Manager};
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(10));
+        let state = app.state::<crate::AppState>();
+        let Ok(_install) = state.cover_install.try_lock() else { continue };
+        match retry_tag(&state.db, &state.data_dir) {
+            Ok(Some(message)) => { let _ = app.emit("cover-tag-result", message); }
+            Ok(None) => {}
+            Err(error) => eprintln!("Could not process pending MP3 cover: {error}"),
+        }
+    });
+}
+
+#[cfg(windows)]
+fn retry_tag(connection: &std::sync::Mutex<rusqlite::Connection>, data_dir: &Path) -> R<Option<String>> {
+    use rusqlite::OptionalExtension;
+    let db = connection.lock().map_err(crate::err)?;
+    let next = db.query_row("SELECT path,album_id,cover_file,attempts FROM pending_cover_tags
+        WHERE retry_at <= unixepoch() ORDER BY retry_at LIMIT 1", [], |r| {
+        Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?, r.get::<_,u32>(3)?))
+    }).optional().map_err(crate::err)?;
+    let Some((path, album_id, file, attempts)) = next else { return Ok(None) };
+    let current = db::album(&db, &album_id).map_err(crate::err)?.and_then(|a| a.cover_file);
+    if current.as_ref() != Some(&file) || !db::tracks(&db, &album_id).map_err(crate::err)?.iter().any(|t| t.path == path) {
+        db.execute("DELETE FROM pending_cover_tags WHERE path=?1", [&path]).map_err(crate::err)?;
+        return Ok(None);
+    }
+    drop(db);
+    let track = Path::new(&path);
+    let result = std::fs::read(data_dir.join("art").join(file)).map_err(crate::err)
+        .and_then(|jpeg| write_front_cover(track, &jpeg));
+    let db = connection.lock().map_err(crate::err)?;
+    let name = track.file_name().unwrap_or_default().to_string_lossy();
+    let message = match result {
+        Ok(TagStatus::Busy) if attempts < 120 => {
+            db.execute("UPDATE pending_cover_tags SET attempts=attempts+1,
+                retry_at=unixepoch()+min(300,10*(attempts+1)) WHERE path=?1", [&path]).map_err(crate::err)?;
+            return Ok(None);
+        }
+        Ok(TagStatus::Busy) => format!("Cover saved in Muso. Windows still prevents updating {name}."),
+        Ok(TagStatus::Written) => format!("Cover embedded in {name}."),
+        Err(error) => format!("Could not embed the cover in {name}: {error}"),
+    };
+    db.execute("DELETE FROM pending_cover_tags WHERE path=?1", [&path]).map_err(crate::err)?;
+    Ok(Some(message))
 }
 
 impl Origin {
@@ -780,6 +842,38 @@ impl Origin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_mp3_is_retried_after_restart_and_release() {
+        use std::{fs, os::windows::fs::OpenOptionsExt, sync::Mutex};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Hello.mp3");
+        let db_path = dir.path().join("library.db");
+        let art_dir = dir.path().join("art");
+        fs::create_dir(&art_dir).unwrap();
+        let art = art_dir.join("front.jpg");
+        scanner::save_jpeg(&DynamicImage::new_rgb8(16, 16), 16, &art).unwrap();
+        fs::write(&path, include_bytes!("../../assets/Muso_Needle_drop2.mp3")).unwrap();
+        let db = db::open(&db_path).unwrap();
+        db.execute("INSERT INTO albums(id,artist,title,sort_key,has_art,cover_file) VALUES('a','A','25','a',1,'front.jpg')", []).unwrap();
+        let path_str = path.to_str().unwrap();
+        db.execute("INSERT INTO tracks(path,album_id,title,mtime) VALUES(?1,'a','Hello',0)", [path_str]).unwrap();
+        let playback = fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+        let report = write_mp3_covers(&db::tracks(&db,"a").unwrap(), &art, |p| {
+            db.execute("INSERT INTO pending_cover_tags(path,album_id,cover_file) VALUES(?1,'a','front.jpg')", [p]).unwrap();
+            Ok(())
+        });
+        assert_eq!((report.written, report.queued, report.failed), (0,1,0));
+        drop(db);
+        let connection = Mutex::new(db::open(&db_path).unwrap());
+        assert_eq!(retry_tag(&connection, dir.path()).unwrap(), None);
+        drop(playback);
+        connection.lock().unwrap().execute("UPDATE pending_cover_tags SET retry_at=0", []).unwrap();
+        assert!(retry_tag(&connection, dir.path()).unwrap().unwrap().contains("embedded"));
+        assert!(id3::Tag::read_from_path(&path).unwrap().pictures().any(|p| p.data == fs::read(&art).unwrap()));
+        assert_eq!(retry_tag(&connection, dir.path()).unwrap(), None);
+    }
 
     #[test]
     fn front_cover_writes_preserve_audio_other_pictures_and_text_and_report_partial_failures() {
@@ -812,7 +906,7 @@ mod tests {
             path: dir.path().join(name).to_string_lossy().into_owned(), title: String::new(),
             artist: None, track_no: None, disc_no: None, duration: None,
         }).collect();
-        let report = write_mp3_covers(&tracks, &art);
+        let report = write_mp3_covers(&tracks, &art, |_| panic!("unexpected lock"));
         assert_eq!((report.written, report.failed), (1, 1), "{:?}", report.first_error);
         let tag = MpegFile::read_from(&mut fs::File::open(&path).unwrap(), ParseOptions::new())
             .unwrap().remove_id3v2().unwrap();

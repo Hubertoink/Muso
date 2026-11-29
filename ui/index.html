@@ -29,6 +29,7 @@
       <button id="newAlbums" type="button" aria-pressed="false" aria-description="Albums added in the last 28 days" disabled>NEU</button>
       <div id="indexLetters" role="group" aria-label="Artist initials"></div>
       <div id="indexGenres" class="hidden" role="group" aria-label="Genres"></div>
+      <button type="button" id="browseGenreCovers" class="hidden" aria-label="Browse genre covers" aria-haspopup="dialog" aria-controls="genrePicker"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h10M5 6h14"/><rect x="3" y="9" width="18" height="12" rx="2"/></svg>Covers</button>
       <div id="indexSubs" class="hidden" role="group" aria-label="Subgenres"></div>
     </nav>
     <div id="caption">
@@ -441,9 +442,32 @@
     </div>
   </dialog>
 
+  <dialog id="genrePicker" class="card-picker" aria-labelledby="genrePickerTitle">
+    <header><h2 id="genrePickerTitle">Genre</h2><button type="button" aria-label="Close genre selection" class="x-button"></button></header>
+    <div id="genreCanvas" class="card-canvas print-canvas" role="group" aria-label="Browse genre covers" tabindex="0"></div>
+    <div class="style-navigation">
+      <button type="button" class="prev-card" aria-label="Previous genre">‹</button>
+      <button type="button" class="pill use-card" aria-describedby="genreCaption">Use this genre</button>
+      <span id="genreCaption" class="card-caption" aria-live="polite"></span>
+      <button type="button" class="next-card" aria-label="Next genre">›</button>
+    </div>
+    <div class="persona-modes">
+      <button type="button" id="automaticGenre">Automatic</button>
+      <button type="button" id="newAlbumGenre">+ New genre</button>
+      <button type="button" id="retryGenreArt" hidden>Retry illustration</button>
+    </div>
+  </dialog>
+  <dialog id="newGenreDialog" class="from-player" aria-labelledby="newGenreTitle">
+    <form id="newAlbumGenreForm">
+      <label id="newGenreTitle" for="albumGenreInput">New genre</label>
+      <input id="albumGenreInput" type="text" maxlength="60" required autocomplete="off" />
+      <div class="genre-form-actions"><button type="button" id="cancelNewGenre" class="link">Cancel</button><button type="submit" class="pill">Add genre</button></div>
+    </form>
+  </dialog>
+
   <dialog id="personaPicker" class="card-picker" aria-labelledby="personaTitle">
     <header><h2 id="personaTitle">Artist persona</h2><button type="button" id="closePersona" aria-label="Close persona selection" class="x-button"></button></header>
-    <div id="personaCanvas" class="card-canvas" role="group" aria-label="Browse artist portraits" tabindex="0">
+    <div id="personaCanvas" class="card-canvas print-canvas" role="group" aria-label="Browse artist portraits" tabindex="0">
       <button class="sleeve" type="button" value="Documentary photographer">
         <img alt="" draggable="false" src="persona-portraits/photographer.webp" width="256" height="256" />
         <strong>Documentary photographer</strong><span>Catches a private glance on the street or a body in motion on the dance floor.</span>
@@ -610,8 +634,7 @@
       <p id="coverSearchResult" hidden></p>
       <div class="style-field"><svg aria-hidden="true"><use href="icons/lucide.svg#swatch-book"/></svg><span id="albumStyleLabel">Atmosphere style</span><button type="button" id="albumStyle" class="style-trigger" aria-haspopup="dialog" aria-controls="stylePicker" aria-labelledby="albumStyleLabel albumStyle"></button></div>
       <div class="style-field"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg><span id="albumPersonaLabel">Artist persona</span><button type="button" id="albumPersona" class="style-trigger" aria-haspopup="dialog" aria-controls="personaPicker" aria-labelledby="albumPersonaLabel albumPersona"></button></div>
-      <label class="style-field"><svg aria-hidden="true"><use href="icons/lucide.svg#tag"/></svg>Genre <select id="albumGenre"></select></label>
-      <input id="albumGenreInput" class="hidden" type="text" maxlength="60" placeholder="New genre – Enter to save" aria-label="New genre" spellcheck="false" autocomplete="off" />
+      <div class="style-field"><svg aria-hidden="true"><use href="icons/lucide.svg#tag"/></svg><span id="albumGenreLabel">Genre</span><button id="albumGenre" class="style-trigger" type="button" aria-haspopup="dialog" aria-controls="genrePicker" aria-labelledby="albumGenreLabel albumGenre"></button></div>
       <button id="genBtn"><svg aria-hidden="true"><use href="icons/lucide.svg#sparkles"/></svg><span id="genLabel">Generate Visual Atmospheres</span></button>
       <button id="deleteAtmosBtn" class="hidden" aria-haspopup="dialog" aria-controls="deleteAtmosDialog"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 7h14m-9 0V4h4v3M7 7l1 13h8l1-13"/></svg>Delete this atmosphere…</button>
       <button id="openImageFolder"><svg aria-hidden="true"><use href="icons/lucide.svg#folder-open"/></svg>Open image folder</button>
@@ -659,6 +682,7 @@
   <script src="genres.js"></script>
   <script src="sleeve-gestures.js"></script>
   <script src="style-crate.js"></script>
+  <script src="genre-picker.js"></script>
   <script src="library-saver.js"></script>
   <script src="pointer-hover.js"></script>
   <script src="main.js"></script>

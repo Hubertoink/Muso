@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+pub mod artwork;
 
 pub fn schema(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch(
@@ -13,7 +14,9 @@ pub fn schema(c: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS album_genre(album_id TEXT PRIMARY KEY, genre TEXT NOT NULL, source TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS genre_suggestions(album_id TEXT PRIMARY KEY, genre TEXT NOT NULL, parent TEXT,
             new_genre INTEGER NOT NULL DEFAULT 0, confidence REAL NOT NULL, reason TEXT NOT NULL,
-            researched INTEGER NOT NULL DEFAULT 0);",
+            researched INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE IF NOT EXISTS genre_artwork(id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL COLLATE NOCASE, image BLOB, failed INTEGER NOT NULL DEFAULT 0);",
     )
 }
 
@@ -84,6 +87,7 @@ pub struct Assigned {
 #[derive(Serialize)]
 pub struct GenreState {
     genres: Vec<Genre>,
+    artwork: BTreeMap<String, artwork::Print>,
     albums: HashMap<String, Assigned>,
     suggestions: usize,
 }
@@ -126,7 +130,22 @@ fn state_of(c: &Connection) -> R<GenreState> {
         })
         .collect();
     let suggestions = c.query_row("SELECT COUNT(*) FROM genre_suggestions", [], |r| r.get::<_, i64>(0)).map_err(err)?;
-    Ok(GenreState { genres: book.genres, albums, suggestions: suggestions as usize })
+    Ok(GenreState { genres: book.genres, artwork: artwork::list(c)?, albums, suggestions: suggestions as usize })
+}
+
+// Commit the edit and its illustration requests together. Merely reading or importing
+// an existing library never submits its genre list for paid generation.
+fn edit(app: AppHandle, state: &AppState, renames: &BTreeMap<String, String>,
+    apply: impl FnOnce(&Connection) -> R<()>) -> R<GenreState> {
+    let mut c = state.db.lock().map_err(err)?;
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
+    let before = artwork::names(&tx)?;
+    apply(&tx)?;
+    let queued = artwork::record_changes(&tx, before, renames, crate::openai_key(&tx)?.is_some())?;
+    let result = state_of(&tx)?;
+    tx.commit().map_err(err)?;
+    if queued { artwork::wake(app); }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -248,9 +267,8 @@ pub fn append_genre(c: &Connection, name: &str, parent: Option<&str>) -> rusqlit
     Ok(name)
 }
 
-pub fn save_book(c: &mut Connection, genres: &[Genre], map: &BTreeMap<String, String>, renames: &BTreeMap<String, String>) -> R<()> {
+pub fn save_book(tx: &Connection, genres: &[Genre], map: &BTreeMap<String, String>, renames: &BTreeMap<String, String>) -> R<()> {
     let genres = validate(genres)?;
-    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
     for (old, new) in renames {
         if let Some(new) = canonical(&genres, new) {
             for table in ["album_genre", "genre_suggestions"] {
@@ -281,28 +299,31 @@ pub fn save_book(c: &mut Connection, genres: &[Genre], map: &BTreeMap<String, St
         rows.collect::<rusqlite::Result<_>>().map_err(err)?
     };
     for name in orphans {
-        append_genre(&tx, &name, None).map_err(err)?;
+        append_genre(tx, &name, None).map_err(err)?;
     }
     tx.execute("DELETE FROM album_genre WHERE genre NOT IN (SELECT name FROM genres)", []).map_err(err)?;
     tx.execute("DELETE FROM genre_suggestions WHERE new_genre=0 AND genre NOT IN (SELECT name FROM genres)", [])
         .map_err(err)?;
-    tx.commit().map_err(err)
+    Ok(())
 }
 
 #[tauri::command]
 pub fn genre_save(
+    app: AppHandle,
     state: State<'_, AppState>,
     genres: Vec<Genre>,
     map: BTreeMap<String, String>,
     renames: Option<BTreeMap<String, String>>,
     broad: Option<Vec<String>>,
 ) -> R<GenreState> {
-    let mut c = state.db.lock().map_err(err)?;
-    save_book(&mut c, &genres, &map, &renames.unwrap_or_default())?;
-    if let Some(broad) = broad {
-        db::set_setting(&c, "genres.broad", &serde_json::to_string(&broad).map_err(err)?).map_err(err)?;
-    }
-    state_of(&c)
+    let renames = renames.unwrap_or_default();
+    edit(app, &state, &renames, |tx| {
+        save_book(tx, &genres, &map, &renames)?;
+        if let Some(broad) = broad {
+            db::set_setting(tx, "genres.broad", &serde_json::to_string(&broad).map_err(err)?).map_err(err)?;
+        }
+        Ok(())
+    })
 }
 
 pub fn set_choice(c: &Connection, album: &str, genre: Option<&str>) -> R<()> {
@@ -325,10 +346,8 @@ pub fn set_choice(c: &Connection, album: &str, genre: Option<&str>) -> R<()> {
 }
 
 #[tauri::command]
-pub fn set_album_genre(state: State<'_, AppState>, album_id: String, genre: Option<String>) -> R<GenreState> {
-    let c = state.db.lock().map_err(err)?;
-    set_choice(&c, &album_id, genre.as_deref())?;
-    state_of(&c)
+pub fn set_album_genre(app: AppHandle, state: State<'_, AppState>, album_id: String, genre: Option<String>) -> R<GenreState> {
+    edit(app, &state, &BTreeMap::new(), |tx| set_choice(tx, &album_id, genre.as_deref()))
 }
 
 #[derive(Serialize)]
@@ -389,8 +408,7 @@ pub struct Accept {
     genre: String,
 }
 
-pub fn review(c: &mut Connection, accept: &[Accept], reject: &[String]) -> R<()> {
-    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
+pub fn review(tx: &Connection, accept: &[Accept], reject: &[String]) -> R<()> {
     for a in accept {
         let suggested: Option<(String, Option<String>)> = tx
             .query_row("SELECT genre, parent FROM genre_suggestions WHERE album_id=?1", [&a.album_id], |r| {
@@ -400,7 +418,7 @@ pub fn review(c: &mut Connection, accept: &[Accept], reject: &[String]) -> R<()>
             .map_err(err)?;
         let same = suggested.as_ref().is_some_and(|(g, _)| g.eq_ignore_ascii_case(a.genre.trim()));
         let parent = suggested.as_ref().filter(|_| same).and_then(|(_, p)| p.as_deref());
-        let name = append_genre(&tx, &a.genre, parent).map_err(err)?;
+        let name = append_genre(tx, &a.genre, parent).map_err(err)?;
         tx.execute(
             "INSERT INTO album_genre(album_id, genre, source) VALUES(?1, ?2, ?3)
              ON CONFLICT(album_id) DO UPDATE SET genre=excluded.genre, source=excluded.source",
@@ -412,14 +430,12 @@ pub fn review(c: &mut Connection, accept: &[Accept], reject: &[String]) -> R<()>
     for id in reject {
         tx.execute("DELETE FROM genre_suggestions WHERE album_id=?1", [id]).map_err(err)?;
     }
-    tx.commit().map_err(err)
+    Ok(())
 }
 
 #[tauri::command]
-pub fn genre_review(state: State<'_, AppState>, accept: Vec<Accept>, reject: Vec<String>) -> R<GenreState> {
-    let mut c = state.db.lock().map_err(err)?;
-    review(&mut c, &accept, &reject)?;
-    state_of(&c)
+pub fn genre_review(app: AppHandle, state: State<'_, AppState>, accept: Vec<Accept>, reject: Vec<String>) -> R<GenreState> {
+    edit(app, &state, &BTreeMap::new(), |tx| review(tx, &accept, &reject))
 }
 
 #[tauri::command]

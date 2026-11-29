@@ -145,7 +145,13 @@ async fn upgrade_cover(app: AppHandle, state: State<'_, AppState>, album_id: Str
             return Ok(Outcome::AlreadyLargeEnough);
         };
         drop(db);
-        let tags = covers::write_mp3_covers(&tracks, &state.data_dir.join("art").join(&file));
+        let tags = covers::write_mp3_covers(&tracks, &state.data_dir.join("art").join(&file), |path| {
+            state.db.lock().map_err(err)?.execute(
+                "INSERT OR REPLACE INTO pending_cover_tags(path,album_id,cover_file,retry_at)
+                 VALUES(?1,?2,?3,unixepoch()+10)", (path, &album.id, &file),
+            ).map_err(err)?;
+            Ok(())
+        });
         Ok(Outcome::Updated { file, source, tags })
     }).await.map_err(err)?
 }
@@ -355,8 +361,10 @@ fn get_setting(state: State<'_, AppState>, key: String) -> R<Option<String>> {
 }
 
 #[tauri::command]
-fn set_setting(state: State<'_, AppState>, key: String, value: String) -> R<()> {
-    db::set_setting(&*state.db.lock().map_err(err)?, &key, value.trim()).map_err(err)
+fn set_setting(app: AppHandle, state: State<'_, AppState>, key: String, value: String) -> R<()> {
+    db::set_setting(&*state.db.lock().map_err(err)?, &key, value.trim()).map_err(err)?;
+    if key == "openai_key" && !value.trim().is_empty() { genres::artwork::wake(app); }
+    Ok(())
 }
 
 #[tauri::command]
@@ -378,9 +386,9 @@ fn delete_atmosphere(state: State<'_, AppState>, album_id: String, style: String
 #[tauri::command]
 async fn open_image_folder(state: State<'_, AppState>, album_id: String) -> R<()> {
     let store = shared_atmos::Store::active(&*state.db.lock().map_err(err)?).map_err(err)?;
-    let dir = if let Some(store) = store {
+    let dir = if let Some(store) = &store {
         store.check()?;
-        store.folder
+        store.folder.clone()
     } else {
         let local = state.data_dir.join("atmos");
         std::fs::create_dir_all(&local).map_err(err)?;
@@ -393,7 +401,10 @@ async fn open_image_folder(state: State<'_, AppState>, album_id: String) -> R<()
             let mut query = conn.prepare("SELECT file FROM active_paintings WHERE album_id=?1").map_err(err)?;
             let files = query.query_map([album_id], |r| r.get::<_, String>(0)).map_err(err)?;
             let image = files.filter_map(Result::ok)
-                .filter_map(|f| f.strip_prefix("atmos/").filter(|n| paintings::valid_filename(n)).map(|n| dir.join(n)))
+                .filter_map(|f| match &store {
+                    Some(shared) => shared.path(&f).ok(),
+                    None => f.strip_prefix("atmos/").filter(|n| paintings::valid_filename(n)).map(|n| dir.join(n)),
+                })
                 .find(|p| p.parent() == Some(dir.as_path()) && p.is_file());
             image
         };
@@ -504,6 +515,9 @@ async fn generate_atmospheres(app: AppHandle, state: State<'_, AppState>, album_
 /// Serves cached artwork / atmospheres from the app data dir via `muso://`.
 fn serve(app: &AppHandle, req: Request<Vec<u8>>) -> Response<Vec<u8>> {
     let not_found = || Response::builder().status(404).body(Vec::new()).unwrap();
+    if let Some(id) = req.uri().path().strip_prefix("/genre-art/") {
+        return genres::artwork::serve(app, id).unwrap_or_else(not_found);
+    }
     if let Some(token) = req.uri().path().strip_prefix("/personal/") {
         return personal_images::serve(app, token).unwrap_or_else(not_found);
     }
@@ -596,6 +610,9 @@ fn main() {
                 cover_install: Mutex::new(()),
                 note_generation: tokio::sync::Mutex::new(()),
             });
+            genres::artwork::wake(app.handle().clone());
+            #[cfg(windows)]
+            covers::resume_tag_writes(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -629,6 +646,7 @@ fn main() {
             get_albums,
             crates::library_crates,
             genres::genre_state,
+            genres::artwork::retry_genre_illustration,
             genres::genre_inventory,
             genres::genre_save,
             genres::set_album_genre,

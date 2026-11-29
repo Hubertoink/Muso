@@ -93,7 +93,11 @@ fn label(input: &str, fallback: &str) -> String {
 }
 
 pub fn filename(title: &str, style: &str, number: usize, stamp: u128) -> String {
-    let mut name = format!("{} - {} - {number:02} [{stamp:x}].jpg", label(title, "Album"), label(style, "Atmosphere"));
+    filename_with_key(title, style, number, &format!("{stamp:x}"))
+}
+
+pub fn filename_with_key(title: &str, style: &str, number: usize, key: &str) -> String {
+    let mut name = format!("{} - {} - {number:02} [{key}].jpg", label(title, "Album"), label(style, "Atmosphere"));
     if reserved(&name) { name.insert(0, '_'); }
     name
 }
