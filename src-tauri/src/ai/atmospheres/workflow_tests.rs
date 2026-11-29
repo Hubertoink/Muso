@@ -29,10 +29,10 @@ fn read_request(stream: &TcpStream) -> Option<Value> {
 
 /// Each verdict is (near_duplicate, grounded, craft_ok). An empty `expected` means the set must fail.
 fn run_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, bool, bool)], expected_paints: usize, expected: &[&str]) {
-    run_styled_case(with_cover, allow_repaint, verdicts, expected_paints, expected, None, None, ImageSettings::default());
+    run_styled_case(with_cover, allow_repaint, verdicts, expected_paints, expected, None, PersonaChoice::Off, ImageSettings::default());
 }
 
-fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, bool, bool)], expected_paints: usize, expected: &[&str], style: Option<Preset>, persona: Option<&'static personas::Persona>, images: ImageSettings) {
+fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, bool, bool)], expected_paints: usize, expected: &[&str], style: Option<Preset>, persona: PersonaChoice, images: ImageSettings) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base = format!("http://{addr}");
@@ -59,7 +59,12 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
             };
             assert_eq!(body["model"], if stage == "paint" { model } else { "gpt-6.2-sol" });
             let parts = &body["messages"][1]["content"];
-            if let Some(artist) = persona {
+            let expected_artist = match persona {
+                PersonaChoice::Assigned(artist) => Some(artist),
+                PersonaChoice::MatchMusic if stage != "album_scenes" => Some(personas::by_name("Mangaka").unwrap()),
+                _ => None,
+            };
+            if let Some(artist) = expected_artist {
                 let brief = if stage == "album_scenes" { artist.planning_brief(style.is_some()) } else { artist.commission() };
                 let request = match stage {
                     "paint" => &body["prompt"],
@@ -76,7 +81,16 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                     assert!(parts[1]["text"].as_str().unwrap().contains(if style.is_some() { "supplied" } else { "catalogue" }));
                     let input: Value = serde_json::from_str(parts[1]["text"].as_str().unwrap()).unwrap();
                     let history = input.pointer("/medium/technique_history");
-                    assert_eq!(input.get("artist_commission").is_some(), persona.is_some());
+                    assert_eq!(input.get("artist_commission").is_some(), matches!(persona, PersonaChoice::Assigned(_)));
+                    let matching = matches!(persona, PersonaChoice::MatchMusic);
+                    assert_eq!(input.get("artist_roster").is_some(), matching);
+                    let field = body.pointer("/response_format/json_schema/schema/properties/artist_persona");
+                    assert_eq!(field.is_some(), matching);
+                    if matching {
+                        let names = input["artist_roster"].as_array().unwrap().iter().map(|p| &p["name"]).collect::<Vec<_>>();
+                        assert_eq!(field.unwrap()["enum"], json!(names));
+                        assert!(names.contains(&&json!("Mangaka")));
+                    }
                     if style.is_some() {
                         assert!(history.is_none());
                     } else {
@@ -84,9 +98,11 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                         assert_eq!(history["recent_choices_newest_first"][0]["style_name"], "Pigment Monotype");
                         assert_eq!(history["frequent_techniques"][0], json!({"technique":"monotype","series":2}));
                     }
-                    json!({"album_mood":"Tense","album_portrait":"Alternating marks",
+                    let mut plan = json!({"album_mood":"Tense","album_portrait":"Alternating marks",
                         "style_reason":"Documented printing","style_name":"Monotype","technique":"monotype","style_direction":"Layered ink",
-                        "scenes":[tests::fixture_scene("First scene"),tests::fixture_scene("Second scene"),tests::fixture_scene("Third scene")]})
+                        "scenes":[tests::fixture_scene("First scene"),tests::fixture_scene("Second scene"),tests::fixture_scene("Third scene")]});
+                    if matching { plan["artist_persona"] = json!("Mangaka"); }
+                    plan
                 }
                 "scene_review" => {
                     assert_eq!(parts.as_array().unwrap().iter().any(|p| p["type"] == "image_url"), with_cover);
@@ -244,9 +260,8 @@ fn every_render_has_the_full_ordered_series_and_one_target() {
 
 #[test]
 fn manual_style_applies_its_look_and_surface_even_when_the_planner_proposes_another_medium() {
-    let artist = resolve_persona(Some("Editorial illustrator"), false).unwrap().unwrap();
-    assert_eq!(artist.name, "Editorial illustrator");
-    run_styled_case(true, false, &[(false, true, true); 3], 3, &["Scene 1", "Scene 2", "Scene 3"], preset("landscapephoto"), Some(artist), ImageSettings::default());
+    let artist = resolve_persona(Some("Editorial illustrator"), false).unwrap();
+    run_styled_case(true, false, &[(false, true, true); 3], 3, &["Scene 1", "Scene 2", "Scene 3"], preset("landscapephoto"), artist, ImageSettings::default());
 }
 
 #[test]
@@ -254,5 +269,11 @@ fn automatic_series_keeps_its_commission_through_a_repaint() {
     let ok = (false, true, true);
     let images = serde_json::from_value(json!({"model":"sunburst","resolution":"4k"})).unwrap();
     run_styled_case(true, true, &[(true, true, true), ok, ok, ok], 4,
-        &["Revised scene", "Scene 2", "Scene 3"], None, Some(personas::draw()), images);
+        &["Revised scene", "Scene 2", "Scene 3"], None, resolve_persona(Some("music"), false).unwrap(), images);
+}
+
+#[test]
+fn music_matched_artist_uses_the_listeners_preset() {
+    run_styled_case(false, false, &[(false, true, true); 3], 3, &["Scene 1", "Scene 2", "Scene 3"],
+        preset("urbanphoto"), PersonaChoice::MatchMusic, ImageSettings::default());
 }

@@ -1265,12 +1265,11 @@ test('accepting the sleeve behind the playing album keeps its image at the hando
 test('automatic painting is opt-in, persists its count and checks only once per playing album', async () => {
   assert.ok(await page.locator('#playImageCount').isDisabled());
   assert.equal(await page.locator('#repaintToggle').isChecked(), false);
-  assert.equal(await page.locator('#artistPersonas').isChecked(), false);
+  assert.equal(await page.locator('#artistPersonas').inputValue(), 'music');
   await page.evaluate(() => {
     sessionStorage.setItem('test.envKey', 'yes');
     document.querySelector('#generateOnPlay').click();
     document.querySelector('#repaintToggle').click();
-    document.querySelector('#artistPersonas').click();
     const select = document.querySelector('#playImageCount');
     select.value = '5';
     select.dispatchEvent(new Event('change'));
@@ -1295,7 +1294,7 @@ test('automatic painting is opt-in, persists its count and checks only once per 
   assert.equal(calls[0].onlyIfEmpty, true);
   assert.equal(calls[0].count, 5);
   assert.equal(calls[0].allowRepaint, true);
-  assert.equal(calls[0].artistPersonas, true);
+  assert.equal(calls[0].artistPersona, 'music');
   assert.deepEqual(calls[0].imageSettings, {model:'sunburst', resolution:'4k'});
 });
 
@@ -1402,11 +1401,11 @@ test('album choices align on the right and both galleries fade over the blurred 
 test('artist portraits commission the selected persona per album and preserve the style', async () => {
   await page.locator('#menuBtn').click();
   await page.locator('[data-action=ai]').click();
-  await page.locator('#artistPersonas').check();
+  await page.locator('#artistPersonas').selectOption('random');
   await page.locator('#aiPersona').click();
   const gallery = page.getByRole('dialog', {name: 'Artist persona'});
   const portraits = gallery.locator('img');
-  assert.equal(await portraits.count(), 6);
+  assert.equal(await portraits.count(), 7);
   await portraits.evaluateAll(images => Promise.all(images.map(img => img.decode())));
   await page.emulateMedia({reducedMotion:'reduce'});
   const canvas = gallery.locator('#personaCanvas');
@@ -1415,6 +1414,8 @@ test('artist portraits commission the selected persona per album and preserve th
   await page.waitForFunction(() => document.querySelector('#personaCaption').textContent === 'Experimental material artist');
   await canvas.press('ArrowRight');
   assert.equal(await gallery.locator('#personaCaption').textContent(), 'Editorial illustrator');
+  await canvas.press('ArrowRight');
+  assert.equal(await gallery.locator('#personaCaption').textContent(), 'Mangaka');
   assert.equal(await page.locator('#aiPersona').textContent(), 'Default · Random artist');
   await gallery.getByRole('button', {name: 'Use this artist'}).click();
   await page.evaluate(() => {
@@ -1425,22 +1426,25 @@ test('artist portraits commission the selected persona per album and preserve th
   await page.locator('#crate .sleeve[data-index="20"]').click();
   await page.locator('#albumMenuBtn').click();
   const trigger = page.locator('#albumPersona');
-  assert.equal(await trigger.textContent(), 'Editorial illustrator');
+  assert.equal(await trigger.textContent(), 'Mangaka');
   assert.equal(await page.evaluate(() => albumPersona(state.albums[21].id)), 'random');
   await trigger.click();
-  assert.equal(await gallery.getByRole('button', {pressed: true}).getAttribute('value'), 'Editorial illustrator');
+  assert.equal(await gallery.getByRole('button', {pressed: true}).getAttribute('value'), 'Mangaka');
   await page.keyboard.press('Escape');
   assert.ok(await trigger.evaluate(el => el === document.activeElement));
   await page.getByRole('button', {name: 'Generate Pixel Art images'}).click();
   await page.waitForFunction(() => window.generationRequests?.length);
   const [request] = await page.evaluate(() => window.generationRequests);
-  assert.equal(request.artistPersona, 'Editorial illustrator');
-  assert.equal(request.artistPersonas, false);
+  assert.equal(request.artistPersona, 'Mangaka');
   assert.equal(request.style, 'pixelart');
   await page.locator('#albumMenuBtn').click();
   await trigger.click();
   await gallery.getByRole('button', {name: 'No persona', exact: true}).click();
   assert.equal(await page.evaluate(() => albumPersona(state.viewAlbum.id)), 'none');
+  await trigger.click();
+  await gallery.getByRole('button', {name: 'Match the music', exact: true}).click();
+  assert.equal(await trigger.textContent(), 'Match the music');
+  assert.equal(await page.evaluate(() => albumPersona(state.viewAlbum.id)), 'music');
   await trigger.click();
   await gallery.locator('#personaDefault').click();
   assert.equal(await page.evaluate(() => albumPersona(state.viewAlbum.id)), 'random');

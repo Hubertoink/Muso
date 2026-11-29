@@ -1598,20 +1598,24 @@ const styleTriggers = [$('albumStyle'), $('aiStyle')];
 const personaPicker = $('personaPicker');
 const personaTriggers = [$('albumPersona'), $('aiPersona')];
 const personaChoices = new Map([...personaPicker.querySelectorAll('button[value]')].map(button => [button.value, button]));
-const artistPersonasEnabled = () => localStorage.getItem('muso.artistPersonas') === '1';
+function defaultPersona() {
+  const saved = localStorage.getItem('muso.artistPersonas');
+  if (saved === '0') return 'none';
+  return ['music', 'random', 'none'].includes(saved) ? saved : 'music';
+}
 
 function albumPersonaOverride(id) {
   const saved = localStorage.getItem('muso.persona.' + id);
   return personaChoices.has(saved) ? saved : '';
 }
 function albumPersona(id) {
-  return albumPersonaOverride(id) || (artistPersonasEnabled() ? 'random' : 'none');
+  return albumPersonaOverride(id) || defaultPersona();
 }
 function showPersona(id) {
   const selected = albumPersonaOverride(id);
-  const defaultLabel = artistPersonasEnabled() ? 'Default · Random artist' : 'Default · No persona';
+  const defaultLabel = 'Default · ' + personaChoices.get(defaultPersona()).textContent;
   $('personaDefault').textContent = defaultLabel;
-  const label = selected === 'random' || selected === 'none' ? personaChoices.get(selected).textContent : selected;
+  const label = ['music', 'random', 'none'].includes(selected) ? personaChoices.get(selected).textContent : selected;
   for (const trigger of personaTriggers) {
     trigger.disabled = !id;
     trigger.textContent = label || defaultLabel;
@@ -1710,13 +1714,13 @@ for (const select of [$('imageModel'), $('imageResolution')]) {
 function prepareAi() {
   $('atmosToggle').checked = atmosEnabled();
   $('repaintToggle').checked = repaintEnabled();
-  $('artistPersonas').checked = artistPersonasEnabled();
+  $('artistPersonas').value = defaultPersona();
   $('researchToggle').checked = researchEnabled();
   showStyle((state.viewAlbum || focused())?.id);
 }
 const repaintEnabled = () => localStorage.getItem('muso.repaint') === '1';
 $('artistPersonas').addEventListener('change', (e) => {
-  localStorage.setItem('muso.artistPersonas', e.target.checked ? '1' : '0');
+  localStorage.setItem('muso.artistPersonas', e.target.value);
   showPersona(styleAlbum);
 });
 $('repaintToggle').addEventListener('change', (e) => localStorage.setItem('muso.repaint', e.target.checked ? '1' : '0'));
@@ -2975,7 +2979,7 @@ async function generate(a, automatic = false) {
   if (!automatic) toast(`Composing atmospheres for ${a.title}…`);
   try {
     const files = await invoke('generate_atmospheres', { albumId: a.id, research: researchEnabled(), allowRepaint: repaintEnabled(), style,
-      artistPersonas: persona === 'random', artistPersona: ['random', 'none'].includes(persona) ? null : persona,
+      artistPersona: persona,
       imageSettings: { model: $('imageModel').value, resolution: $('imageResolution').value },
       onlyIfEmpty: automatic, count: automatic ? Number(playImageCount.value) : 3 });
     if (!files.length) return;

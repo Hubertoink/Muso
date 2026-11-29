@@ -446,7 +446,7 @@
     <div id="personaCanvas" class="card-canvas" role="group" aria-label="Browse artist portraits" tabindex="0">
       <button class="sleeve" type="button" value="Documentary photographer">
         <img alt="" draggable="false" src="persona-portraits/photographer.webp" width="256" height="256" />
-        <strong>Documentary photographer</strong><span>Finds the telling gesture in available light.</span>
+        <strong>Documentary photographer</strong><span>Catches a private glance on the street or a body in motion on the dance floor.</span>
       </button>
       <button class="sleeve" type="button" value="Experimental material artist">
         <img alt="" draggable="false" src="persona-portraits/material-artist.webp" width="256" height="256" />
@@ -455,6 +455,10 @@
       <button class="sleeve" type="button" value="Editorial illustrator">
         <img alt="" draggable="false" src="persona-portraits/illustrator.webp" width="256" height="256" />
         <strong>Editorial illustrator</strong><span>Distils a musical cue into a gesture or silhouette.</span>
+      </button>
+      <button class="sleeve" type="button" value="Mangaka">
+        <img alt="" draggable="false" src="persona-portraits/mangaka.webp" width="256" height="256" />
+        <strong>Mangaka</strong><span>Draws an inward glance or a crowd in motion with ink and screentone.</span>
       </button>
       <button class="sleeve" type="button" value="Scenographer">
         <img alt="" draggable="false" src="persona-portraits/scenographer.webp" width="256" height="256" />
@@ -477,6 +481,7 @@
     </div>
     <div class="persona-modes">
       <button type="button" value="" id="personaDefault">Use default</button>
+      <button type="button" value="music">Match the music</button>
       <button type="button" value="random">Random artist</button>
       <button type="button" value="none">No persona</button>
     </div>
@@ -499,8 +504,10 @@
         <section>
           <h3>Atmosphere style</h3>
           <label class="pref-row"><span>Use AI choice as the default atmosphere style</span><input id="autoStyle" type="checkbox" role="switch" /></label>
-          <label class="pref-row"><span>Commission a random artist by default</span><input id="artistPersonas" type="checkbox" role="switch" aria-describedby="artistPersonasHelp" /></label>
-          <p class="muted" id="artistPersonasHelp">One artist interprets the whole series. With AI choice they help choose the medium. With your own style they work within it.</p>
+          <label class="pref-row"><span>Default artist selection</span><select id="artistPersonas" aria-describedby="artistPersonasHelp">
+            <option value="music">Match the music</option><option value="random">Random artist</option><option value="none">No persona</option>
+          </select></label>
+          <p class="muted" id="artistPersonasHelp">Match the music chooses one artist from the album’s genre, listening context and mood. Each artist works within your chosen style.</p>
           <div class="pref-row"><span id="aiStyleLabel">Style for this album</span><button type="button" id="aiStyle" class="style-trigger" aria-haspopup="dialog" aria-controls="stylePicker" aria-labelledby="aiStyleLabel aiStyle"></button></div>
           <div class="pref-row"><span id="aiPersonaLabel">Persona for this album</span><button type="button" id="aiPersona" class="style-trigger" aria-haspopup="dialog" aria-controls="personaPicker" aria-labelledby="aiPersonaLabel aiPersona"></button></div>
         </section>
