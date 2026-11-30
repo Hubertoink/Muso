@@ -2,11 +2,42 @@ function createTrackTimeline(invoke, listen, playback, onSeek, report) {
   const timeline = document.getElementById('trackTimeline');
   const range = document.getElementById('seekTrack');
   const label = document.getElementById('seekTime');
+  const wave = document.getElementById('seekWave');
+  const envelopes = new Map();
+  let wavePath, loading = false;
   const enabled = document.getElementById('timelineEnabled');
   enabled.checked = localStorage.getItem('muso.timeline') === 'on';
   let id, duration = 0, position = 0, pointer = null, pending = 0, observing = false;
   let stamp = 0, correction = 0, running = false, frame = 0;
   let displayedValue = range.value;
+
+  async function loadWave() {
+    if (!wavePath || loading || timeline.classList.contains('wave-ready')) return;
+    const path = wavePath;
+    loading = true;
+    try {
+      if (!envelopes.has(path)) {
+        const bars = await invoke('track_waveform', {path});
+        if (envelopes.size >= 24) envelopes.delete(envelopes.keys().next().value);
+        envelopes.set(path, bars);
+      }
+      const bars = envelopes.get(path);
+      if (wavePath !== path || !bars.length) return;
+      wave.width = bars.length * 6;
+      const ctx = wave.getContext('2d');
+      ctx.fillStyle = '#ede9e2';
+      bars.forEach((v, i) => {
+        const height = Math.round(v / 255 * 64);
+        ctx.fillRect(i * 6, 64 - height, 4, height + Math.round(height * .32));
+      });
+      timeline.classList.add('wave-ready');
+    } catch (error) {
+      console.warn('Track waveform unavailable', error);
+    } finally {
+      loading = false;
+      if (wavePath !== path) loadWave();
+    }
+  }
 
   function time(seconds) {
     const whole = Math.floor(seconds);
@@ -59,6 +90,9 @@ function createTrackTimeline(invoke, listen, playback, onSeek, report) {
     if (nextId !== id) {
       release();
       id = nextId;
+      wavePath = id ? track.tracks[track.index]?.path : null;
+      timeline.classList.remove('wave-ready');
+      loadWave();
       pending = 0;
       position = 0;
       correction = 0;

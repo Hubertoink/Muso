@@ -44,6 +44,7 @@ beforeEach(async () => {
           return window.localVolume ?? 100;
         }
         if (command === 'remove_folder') { window.removedMusicFolder = args.path; return []; }
+        if (command === 'track_waveform') return [32, 255, 64];
         if (['seek_track', 'set_timeline'].includes(command)) {
           (window.timelineCommands ??= []).push({command, ...args});
           if (command === 'seek_track') return args.seconds;
@@ -1303,6 +1304,11 @@ test('track timeline previews the drag, seeks once on release and keeps paused p
     await togglePlay();
   });
   assert.equal(await slider.inputValue(), '42');
+  await page.waitForSelector('#trackTimeline.wave-ready');
+  await slider.hover();
+  await page.waitForFunction(() => getComputedStyle(seekWave).opacity === '1');
+  await page.mouse.move(0, 0);
+  await page.waitForFunction(() => getComputedStyle(seekWave).opacity === '0');
   const box = await slider.boundingBox();
   const x = ratio => box.x + box.width * ratio;
   const y = box.y + box.height / 2;

@@ -60,6 +60,54 @@ fn open_music(path: &str) -> crate::R<Decoder<BufReader<File>>> {
     Decoder::new(BufReader::new(File::open(path).map_err(crate::err)?)).map_err(crate::err)
 }
 
+#[tauri::command]
+pub async fn track_waveform(path: String) -> crate::R<Vec<u8>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let decoder = open_music(&path)?;
+        let block = usize::from(decoder.channels()).max(1) * 256;
+        Ok(waveform_bars(decoder, block))
+    }).await.map_err(crate::err)?
+}
+
+fn waveform_bars(samples: impl Iterator<Item = i16>, mut block: usize) -> Vec<u8> {
+    const BARS: usize = 180;
+    let mut energy = Vec::with_capacity(BARS * 16);
+    let (mut sum, mut count) = (0.0, 0);
+    for sample in samples {
+        sum += f64::from(sample).powi(2);
+        count += 1;
+        if count == block {
+            energy.push(sum);
+            (sum, count) = (0.0, 0);
+            // Keep a bounded envelope even for hour-long tracks with no duration tag.
+            if energy.len() == BARS * 16 {
+                for i in 0..energy.len() / 2 {
+                    energy[i] = energy[i * 2] + energy[i * 2 + 1];
+                }
+                energy.truncate(energy.len() / 2);
+                block *= 2;
+            }
+        }
+    }
+    let length = energy.len() * block + count;
+    if length == 0 { return Vec::new(); }
+    if count > 0 { energy.push(sum); }
+    let mut bars = Vec::with_capacity(BARS);
+    for i in 0..BARS {
+        let start = length * i / BARS;
+        let end = (length * (i + 1) / BARS).max(start + 1);
+        let mut total = 0.0;
+        for j in start / block..=(end - 1) / block {
+            let a = j * block;
+            let b = (a + block).min(length);
+            total += energy[j] * (end.min(b) - start.max(a)) as f64 / (b - a) as f64;
+        }
+        bars.push((total / (end - start) as f64).sqrt());
+    }
+    let peak = bars.iter().copied().fold(1.0, f64::max);
+    bars.into_iter().map(|v| (255.0 * (v / peak).powf(0.75)).round() as u8).collect()
+}
+
 impl Player {
     pub fn new(app: AppHandle) -> Self {
         let (tx, rx) = channel::<Cmd>();
@@ -274,6 +322,15 @@ impl Player {
 mod tests {
     use super::Decoder;
     use std::io::Cursor;
+
+    #[test]
+    fn waveform_preserves_quiet_and_loud_sections_after_compaction() {
+        let samples = (0..10001).map(|i| if i < 5000 { 0 } else { i16::MIN });
+        let bars = super::waveform_bars(samples, 2);
+        assert_eq!(bars.len(), 180);
+        assert!(bars[..89].iter().all(|v| *v == 0));
+        assert!(bars[91..].iter().all(|v| *v == 255));
+    }
 
     #[test]
     fn the_cover_cue_fires_once_two_seconds_before_the_music_ends() {

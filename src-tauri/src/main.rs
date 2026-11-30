@@ -681,7 +681,7 @@ fn main() {
             has_openai_key,
             get_tracks,
             play_track,
-            set_timeline, seek_track,
+            set_timeline, seek_track, audio::track_waveform,
             set_runout,
             set_vinyl_volume,
             set_spectrum_enabled,

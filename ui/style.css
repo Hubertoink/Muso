@@ -731,13 +731,22 @@ body:has(#coverConfirm[open]) #coverSearchStatus { visibility: hidden; }
 .controls { display: flex; align-items: center; gap: 34px; }
 .transport { display: grid; justify-items: center; }
 #trackTimeline {
-  --played: 0%; position: relative; width: min(320px, 72vw); height: 44px;
+  --played: 0%; position: relative; width: min(490px, 72vw); height: 44px;
   opacity: 1; transition: opacity .7s var(--ease); user-select: none;
 }
 #trackTimeline[hidden] { display: none; }
 #trackTimeline.end-groove { opacity: 0; visibility: hidden; transition: opacity .24s, visibility 0s .24s; }
 #album:has(#trackTimeline:not([hidden])) .stage { gap: 1.4vh; }
 #album.showing-atmos.idle #trackTimeline { opacity: 0; }
+#seekWave {
+  position: absolute; width: 100%; height: 44px; bottom: calc(50% - 13px);
+  transform-origin: 50% 72.73%; transform: scaleY(0); opacity: 0; pointer-events: none;
+  mask-image: linear-gradient(to right, black var(--played), rgb(0 0 0 / .55) var(--played));
+  transition: transform 230ms var(--ease), opacity 160ms ease;
+}
+#trackTimeline.wave-ready:is(.dragging, :has(:focus-visible)) #seekWave,
+.can-hover #trackTimeline.wave-ready:hover #seekWave { transform: scaleY(1); opacity: 1; }
+#trackTimeline.wave-ready #seekTime { bottom: 56px; }
 .seek-rail {
   position: absolute; inset: 50% 0 auto; height: 2px; border-radius: 1px;
   background: linear-gradient(to right, var(--ink) var(--played), rgb(190 187 182 / .38) var(--played));
@@ -762,7 +771,7 @@ body:has(#coverConfirm[open]) #coverSearchStatus { visibility: hidden; }
 #trackTimeline.dragging.touch-held .seek-rail i { width: 20px; height: 20px; border-radius: 50%; }
 #trackTimeline.dragging.touch-held #seekTime { bottom: 36px; }
 @media (prefers-reduced-motion: reduce) {
-  #trackTimeline, #trackTimeline.end-groove, #seekTime, .seek-rail i { transition: none; }
+  #trackTimeline, #trackTimeline.end-groove, #seekTime, #seekWave, .seek-rail i { transition: none; }
 }
 .controls button { opacity: var(--motion-opacity); width: 44px; height: 44px; display: grid; place-items: center; --motion-opacity: .7; transition: --motion-opacity .25s, transform .25s var(--ease); }
 :where(.can-hover) .controls button:hover { --motion-opacity: 1; }
