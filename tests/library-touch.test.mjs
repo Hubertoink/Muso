@@ -52,10 +52,11 @@ beforeEach(async () => {
         }
         if (command === 'play_track' || command === 'set_runout') {
           (window.audioCommands ??= []).push({command, ...args});
+          if (command === 'play_track' && window.testPlayError) throw new Error(window.testPlayError);
           return;
         }
         if (command === 'get_folders') { await window.folderGate; return ['test']; }
-        if (command === 'get_albums') return structuredClone(albums);
+        if (command === 'get_albums') return structuredClone(window.testAlbums ?? albums);
         if (command === 'upgrade_cover') {
           window.coverRequest = args;
           (window.coverSteps ??= []).push(args.step);
@@ -91,6 +92,7 @@ beforeEach(async () => {
         }
         if (command === 'delete_album_note') return sessionStorage.removeItem('note.' + args.albumId);
         if (command === 'library_crates') {
+          if (window.testCrates && !args.change) return structuredClone(window.testCrates);
           if (args.change?.type === 'reorder') {
             const {id, album, index} = args.change;
             const entries = crates.lists.find(c => c.id === id).albums;
@@ -105,7 +107,7 @@ beforeEach(async () => {
           }
           return structuredClone(crates);
         }
-        if (command === 'get_tracks') return window.testTracks ?? [{ path: 'test', title: 'Track' }];
+        if (command === 'get_tracks') return window.testAlbumTracks?.[args.albumId] ?? window.testTracks ?? [{ path: 'test', title: 'Track' }];
         if (command === 'album_images') {
           (window.personalRequests ??= []).push(args);
           return {files:window.personalFiles ?? [],warning:null};
@@ -152,6 +154,364 @@ async function settled() {
   await page.waitForFunction(() => state.pos === state.target && Number.isInteger(state.pos));
   return position();
 }
+
+test('desktop remote and local player share transport, selected track and volume', async () => {
+  const result = await page.evaluate(async () => {
+    window.testTracks = [{path:'one', title:'First', artist:'First artist'}, {path:'two', title:'Second'}];
+    const started = await desktopControl('play');
+    const paused = await desktopControl('pause');
+    const pausedAgain = await desktopControl('pause');
+    await next();
+    const second = await desktopControl('status');
+    const volume = await desktopControl('setVolume', 43);
+    await desktopControl('open');
+    return {started, paused, pausedAgain, second, volume, saved:window.savedVolume, view:state.view};
+  });
+  assert.equal(result.started.title, 'First');
+  assert.equal(result.started.artist, 'First artist');
+  assert.equal(result.paused.playback, 'paused');
+  assert.equal(result.pausedAgain.playback, 'paused');
+  assert.equal(result.second.title, 'Second');
+  assert.equal(result.second.playback, 'playing');
+  assert.equal(result.volume, 43);
+  assert.equal(result.saved, 43);
+  assert.equal(result.view, 'library');
+});
+
+test('voice playback requires both a matching album and an unambiguous active HEOS room', async () => {
+  const result = await page.evaluate(async () => {
+    let players = [{pid:41, name:'Küche'}];
+    window.testHeos = async () => ({players, groups:[], output:null});
+    const play = (artist, room, album) => desktopControl('playArtist', null, {artist, room, album});
+    const failures = [];
+    for (const [artist, room, album] of [['Absent', 'Küche', null], ['Test', 'Küche', 'Absent'], ['Test', 'Absent', null]]) {
+      try { await play(artist, room, album); } catch (e) { failures.push(String(e)); }
+    }
+    players.push({pid:42, name:'Kueche'});
+    try { await play('Test', 'Küche', null); } catch (e) { failures.push(String(e)); }
+    const before = (window.audioCommands || []).length;
+    players = players.slice(0, 1);
+    const chosen = await play('TEST', 'Kueche', 'record 6');
+    return {before, failures, chosen, args:window.audioCommands.at(-1), status:desktopPlayback()};
+  });
+  assert.equal(result.before, 0);
+  assert.equal(result.failures.length, 4);
+  assert.match(result.failures[0], /Interpret/);
+  assert.match(result.failures[1], /Album/);
+  assert.match(result.failures[2], /Raum/);
+  assert.match(result.failures[3], /Mehrere HEOS/);
+  assert.deepEqual(result.chosen, {albumId:'000006',artist:'Test', album:'Record 6', room:'Küche', year:null});
+  assert.deepEqual(result.args.requestedOutput, {pid:41, name:'Küche', select:true});
+  assert.equal(result.status.playback, 'playing');
+  assert.equal(result.status.album, 'Record 6');
+  assert.equal(result.status.output, 41);
+});
+
+test('library music suggestions use playable collection records, genre aliases, explicit assignments and parent genres', async () => {
+  const result = await page.evaluate(async () => {
+    window.testAlbums = [
+      {id:'broken', artist:'Offline', title:'A', genre:'Drum & Bass'},
+      {id:'jungle', artist:'Bukem', title:'Journey', genre:'Misc'},
+      {id:'twin', artist:'Bukem', title:'Journey', genre:'DnB'},
+      {id:'release', artist:'Bukem', title:'Journey', members:['twin']},
+      {id:'artist', artist:'Photek', title:'Modus', genre:'Drum & Bass'},
+      {id:'other', artist:'Jazz band', title:'Mist', genre:'DnB'},
+      {id:'raw', artist:'Grid', title:'Pulse', genre:'Drum-Bass'},
+      {id:'fourth', artist:'Grid', title:'Zephyr', genre:'DnB'}
+    ];
+    window.testAlbumTracks = {broken:[]};
+    window.testGenreState = {genres:[{name:'Jungle',parent:'Drum & Bass'}],albums:{
+      jungle:{genre:'Jungle',origin:'user'}, release:{genre:'Jungle',origin:'user'},
+      other:{genre:'Jazz',origin:'user',tag:'DnB'}
+    }};
+    window.genreSuggestions = [{artist:'Invented', album:'Fake', genre:'DnB'}];
+    const search = query => desktopControl('findMusic', null, query);
+    const variants = [];
+    for (const genre of ['Drum-Bass','DnB','Drum & Bass','drum and bass']) variants.push(await search({genre}));
+    const narrow = await search({genre:'DnB',artist:'photek',album:'MODUS'});
+    const wrong = await search({genre:'DnB',artist:'Jazz band'});
+    const none = await search({genre:'Never catalogued'});
+    const any = await search({});
+    const prior = (window.audioCommands || []).length;
+    window.testHeos = async () => ({players:[{pid:42,name:'Küche'}],groups:[],output:null});
+    const errors = [];
+    for (const query of [{genre:'DnB',room:'Other'}, {genre:'Never catalogued',room:'Küche'}, {}]) {
+      try { await desktopControl('playMusic',null,query); } catch (e) { errors.push(String(e)); }
+    }
+    const before = (window.audioCommands || []).length;
+    const played = await desktopControl('playMusic',null,{genre:'dnb',artist:'Photek',room:'Kueche'});
+    return {variants,narrow,wrong,none,any,prior,before,errors,played,request:window.audioCommands.at(-1)};
+  });
+  const expected = [
+    {albumId:'jungle',artist:'Bukem',album:'Journey',genre:'Jungle',year:null},
+    {albumId:'artist',artist:'Photek',album:'Modus',genre:'Drum & Bass',year:null},
+    {albumId:'raw',artist:'Grid',album:'Pulse',genre:'Drum-Bass',year:null}
+  ];
+  for (const variant of result.variants) assert.deepEqual(variant,expected);
+  assert.deepEqual(result.narrow,[expected[1]]);
+  assert.deepEqual(result.wrong,[]);
+  assert.deepEqual(result.none,[]);
+  assert.equal(result.any.length,3);
+  assert.equal(result.prior,0);
+  assert.equal(result.before,0);
+  assert.equal(result.errors.length,3);
+  assert.match(result.errors[0],/Raum/);
+  assert.match(result.errors[1],/Genre/);
+  assert.deepEqual(result.played,{albumId:'artist',artist:'Photek',album:'Modus',room:'Küche',year:null});
+  assert.deepEqual(result.request.requestedOutput,{pid:42,name:'Küche',select:true});
+});
+
+test('library music filters real album years before grouping, suggestions and confirmed playback', async () => {
+  const result = await page.evaluate(async () => {
+    const album = {artist:'Ambient Artist',title:'Same Title',genre:'Ambient'};
+    window.testAlbums = [{...album,id:'new',year:2025},{...album,id:'old',year:2010},
+      {...album,id:'missing',title:'Recorded 2010',year:null},{...album,id:'bad',title:'Unknown',year:0},
+      {...album,id:'wrapped',year:2010,members:['old']},
+      {...album,id:'other',year:2010,genre:'Jazz'}];
+    window.testAlbumTracks = Object.fromEntries(window.testAlbums.map(({id}) => [id,[{path:id,title:'Track'}]]));
+    const query = (year,genre='Ambient') => desktopControl('findMusic',null,{year,genre});
+    const old = await query(2010), newer = await query(2025), absent = await query(2011);
+    const onlyYear = await desktopControl('findMusic',null,{year:2025});
+    const unknown = await desktopControl('findMusic',null,{album:'Recorded 2010'});
+    const wrong = await desktopControl('findMusic',null,{year:2010,album:'Recorded 2010'});
+    const errors = [];
+    for (const year of [2011, '2010', 2010.1, 0, 10000]) {
+      try { await desktopControl('playMusic',null,{genre:'Ambient',year}); } catch (e) { errors.push(String(e)); }
+    }
+    const before = (window.audioCommands || []).length;
+    const played = await desktopControl('playMusic',null,{genre:'Ambient',year:2010});
+    return {old,newer,absent,onlyYear,unknown,wrong,errors,before,played,request:window.audioCommands.at(-1)};
+  });
+  const expected = {albumId:'wrapped',artist:'Ambient Artist',album:'Same Title',genre:'Ambient',year:2010};
+  assert.deepEqual(result.old,[expected]);
+  assert.deepEqual(result.newer,[{...expected,albumId:'new',year:2025}]);
+  assert.deepEqual(result.onlyYear,result.newer);
+  assert.deepEqual(result.absent,[]);
+  assert.deepEqual(result.wrong,[]);
+  assert.equal(result.unknown[0].year,null);
+  assert.equal(result.errors.length,5);
+  assert.match(result.errors[0],/2011/);
+  assert.equal(result.before,0);
+  assert.deepEqual(result.played,{albumId:'wrapped',artist:expected.artist,album:expected.album,year:2010,room:'Dieser Computer'});
+  assert.equal(result.request.path,'wrapped');
+});
+
+test('desktop NEU shares arrival cutoff and order with the library, including the instant a release expires', async () => {
+  const values = await page.evaluate(async () => {
+    const clock = 1800000000000, now = clock / 1000, cutoff = now - 28 * 86400;
+    let current = clock;
+    Date.now = () => current;
+    const common = {artist:'Arrival artist', genre:'Ambient', year:2010};
+    window.testAlbums = [
+      {...common,id:'edge',title:'At boundary',first_seen:cutoff},
+      {...common,id:'year',title:'Different year',first_seen:now,year:2025},
+      {...common,id:'member',title:'Guest sleeve',first_seen:now+5},
+      {...common,id:'group',title:'Complete release',members:['member'],first_seen:now-5},
+      {...common,id:'fresh',title:'Younger',first_seen:now-2},
+      {...common,id:'tie',title:'Another',first_seen:now-2},
+      {...common,id:'last',title:'Last day',first_seen:cutoff+1},
+      {...common,id:'prior',title:'Old',first_seen:cutoff-1},
+      {...common,id:'none',title:'Unknown arrival'}
+    ];
+    window.testAlbumTracks = Object.fromEntries(window.testAlbums.map(({id}) => [id,[{path:id,title:id}]]));
+    const find = extra => desktopControl('findCollectionMusic',null,{category:'new',...extra});
+    const first = await find({genre:'Ambient',year:2010});
+    const playback = await desktopControl('playCollectionMusic',null,{category:'new',genre:'Ambient',year:2010,artist:'Arrival artist'});
+    const early = await find({album:'Last day'}); current += 1000;
+    const expired = await find({album:'Last day'});
+    const edge = await find({album:'At boundary'}), member = await find({album:'Guest sleeve'});
+    let missed; try { await desktopControl('playCollectionMusic',null,{category:'new',album:'Old'}); } catch(e) { missed = String(e); }
+    return {first:first.map(x=>x.album),playback,early:early.length,expired,edge,member,missed,started:window.audioCommands.map(x=>x.path)};
+  });
+  assert.deepEqual(values.first,['Another','Younger','Complete release']);
+  assert(['Another','Younger','Complete release','Last day'].includes(values.playback.album));
+  assert.equal(values.early,1);
+  assert.deepEqual([values.expired,values.edge,values.member],[[],[],[]]);
+  assert.match(values.missed,/NEU/);
+  assert.deepEqual(values.started,[values.playback.albumId]);
+});
+
+test('desktop Crates preserves exact membership IDs, crate order and distinct artists with identical album titles', async () => {
+  const values = await page.evaluate(async () => {
+    const common = {genre:'Ambient',year:2025,title:'Night'};
+    window.testAlbums = [
+      {...common,id:'outside',artist:'Outside'}, {...common,id:'dupOutside',artist:'Inside'},
+      {...common,id:'inside',artist:'Inside'}, {...common,id:'second',artist:'Same title'},
+      {...common,id:'solo',title:'Earlier',artist:'Inside',year:2010}
+    ];
+    window.testAlbumTracks = Object.fromEntries(window.testAlbums.map(({id}) => [id,[{path:id,title:id}]]));
+    const list = (name,ids) => ({name,albums:ids.map(id=>({id,artist:'stale display text',title:'stale title'}))});
+    window.testCrates = {active:2,lists:[
+      list('Im Café',['deleted','inside','solo']),list('Zweite',['second','inside']),
+      list('Archiv',[]),list('ARCHIV',['outside']),list('Leer',[])]};
+    const names = await desktopControl('listCrates');
+    const find = extra => desktopControl('findCollectionMusic',null,{category:'crates',...extra});
+    const named = await find({crateName:' IM CAFE\u0301 ',genre:'Ambient',year:2025});
+    const combined = await find({year:2025});
+    const empty = await find({crateName:'Leer'});
+    const outside = await find({crateName:'Im Café',artist:'Outside'});
+    const errors = [];
+    for (const [action,q] of [
+      ['findCollectionMusic',{category:'crates',crateName:'Im Caf'}],
+      ['playCollectionMusic',{category:'crates',crateName:'Archiv'}],
+      ['playCollectionMusic',{category:'crates',crateName:'Leer'}],
+      ['playCollectionMusic',{category:'new',crateName:'Leer'}],
+      ['playCollectionMusic',{genre:'Ambient'}],
+      ['playMusic',{category:'crates',genre:'Ambient'}],
+      ['playCollectionMusic',{category:'crates',crateName:'Im Café',album:'Night',room:'Unreachable'}]
+    ]) { try { await desktopControl(action,null,q); } catch(e) { errors.push(String(e)); } }
+    const before = (window.audioCommands || []).length;
+    const played = await desktopControl('playCollectionMusic',null,{category:'crates',crateName:'Im Café',album:'Night',artist:'Inside',genre:'Ambient',year:2025});
+    window.testCrates.lists = [];
+    const noCrates = await find({});
+    return {names,named,combined,empty,outside,errors,before,played,track:window.audioCommands.at(-1).path,noCrates};
+  });
+  assert.deepEqual(values.names,['Im Café','Zweite','Archiv','ARCHIV','Leer']);
+  assert.deepEqual(values.named,[{albumId:'inside',artist:'Inside',album:'Night',genre:'Ambient',year:2025}]);
+  assert.deepEqual(values.combined.map(item=>item.artist),['Inside','Same title','Outside']);
+  assert.deepEqual([values.empty,values.outside,values.noCrates],[[],[],[]]);
+  assert.equal(values.errors.length,7);
+  assert.match(values.errors[0],/nicht gefunden/);
+  assert.match(values.errors[1],/Mehrere/);
+  assert.match(values.errors[6],/HEOS-Raum/);
+  assert.equal(values.before,0);
+  assert.equal(values.played.artist,'Inside');
+  assert.equal(values.track,'inside');
+});
+
+test('other album excludes the paused release, its members and duplicate editions, rotates through playable crate entries and keeps exact-ID selection', async () => {
+  const values = await page.evaluate(async () => {
+    const album = {artist:'Töne',genre:'Ambient',year:2025,first_seen:Date.now()/1000};
+    window.testAlbums = [
+      {...album,id:'a',title:'Nacht!',members:['guest']}, {...album,id:'b',title:'Noon'},
+      {...album,id:'copy',artist:'Toene',title:'nacht',year:2010}, {...album,id:'bad',title:'Offline'},
+      {...album,id:'guest',artist:'Guest',title:'Other sleeve'}, {...album,id:'c',title:'Morning'},
+      {...album,id:'sameTitle',artist:'Other Artist',title:'Nacht!'}
+    ];
+    const order=['a','bad','b','copy','guest','c','sameTitle'];
+    window.testCrates={lists:[{name:'Zeit',albums:order.map(id=>({id}))}]};
+    window.testAlbumTracks=Object.fromEntries(window.testAlbums.map(({id})=>[id,id==='bad' ? [] : [{path:id,title:id}]]));
+    const query={category:'crates',crateName:'Zeit',genre:'Ambient'};
+    const play=(action,body)=>desktopControl(action,null,body);
+    const chosen=await play('playMusicById',{...query,albumId:'a'});
+    const paused=await desktopControl('pause');
+    const before=(window.audioCommands||[]).length;
+    const rejected=await play('findOtherMusic',{...query,excludeAlbumIds:['b','c','sameTitle']});
+    const exactCopyForOther=await play('findOtherMusic',{albumId:'copy'});
+    let empty;try{await play('playOtherMusic',{...query,excludeAlbumIds:['b','c','sameTitle']});}catch(e){empty=String(e);}
+    const unchanged=desktopPlayback();
+    const wrong=await play('findOtherMusic',{category:'new',year:2010});
+    const first=await play('findOtherMusic',query), second=await play('findOtherMusic',query);
+    const after=window.audioCommands.length;
+    const rotations=[];
+    for(let i=0;i<5;i++)rotations.push((await play('playOtherMusic',query)).albumId);
+    await play('playMusicById',{...query,albumId:'b'});
+    const excluded=await play('findOtherMusic',{...query,excludeAlbumIds:['a']});
+    const exact=await play('playMusicById',{albumId:'copy'});
+    const prior=window.audioCommands.length;const errors=[];
+    for(const [action,body] of [
+      ['playMusicById',{}], ['playMusicById',{albumId:'missing'}], ['playMusicById',{albumId:'copy',year:2025}],
+      ['playOtherMusic',{category:'new',crateName:'Zeit'}], ['playOtherMusic',{albumId:'a'}],
+      ['playOtherMusic',{excludeAlbumIds:'b'}], ['playOtherMusic',{excludeAlbumIds:Array(129).fill('id')}],
+      ['playOtherMusic',{...query,room:'Unreachable'}]
+    ]){try{await play(action,body);}catch(e){errors.push(String(e));}}
+    return {chosen,paused,rejected,empty,unchanged,exactCopyForOther,wrong,first:first.map(x=>x.albumId),second:second.map(x=>x.albumId),
+      before,after,rotations,excluded:excluded.map(x=>x.albumId),exact,prior,actual:window.audioCommands.length,errors};
+  });
+  assert.equal(values.chosen.albumId,'a');
+  assert.equal(values.paused.playback,'paused');
+  assert.deepEqual(values.rejected,[]);
+  assert.deepEqual(values.exactCopyForOther,[]);
+  assert.deepEqual(values.wrong,[]);
+  assert.match(values.empty,/kein anderes abspielbares Album/);
+  assert.equal(values.unchanged.playback,'paused');
+  assert.equal(values.before,values.after);
+  assert.deepEqual(values.first,['b','c','sameTitle']);
+  assert.deepEqual(values.second,['c','sameTitle','b']);
+  assert.deepEqual(values.rotations,['b','c','sameTitle','a','b']);
+  assert.deepEqual(values.excluded,['c','sameTitle']);
+  assert.equal(values.exact.albumId,'copy');
+  assert.equal(values.actual,values.prior);
+  assert.equal(values.errors.length,8);
+});
+test('open music shuffles logical albums without repeats, preserves filter-specific cycles and records only confirmed starts', async () => {
+  const values = await page.evaluate(async () => {
+    const album={artist:'Studio',genre:'Ambient',year:2010,first_seen:Date.now()/1000};
+    window.testAlbums=[
+      {...album,id:'a',title:'Alpha',members:['guest']},{...album,id:'bad',title:'Broken'},
+      {...album,id:'b',title:'Beta'},{...album,id:'guest',artist:'Guest',title:'Guest appearance'},
+      {...album,id:'c',title:'Gamma'},{...album,id:'copy',artist:'STUDIO',title:'ALPHA'},
+      {...album,id:'out',title:'Out',genre:'Jazz',year:2025}
+    ];
+    const order=['a','bad','b','guest','c','copy'];
+    window.testCrates={lists:['One','Two'].map(name=>({name,albums:order.map(id=>({id}))}))};
+    window.testAlbumTracks=Object.fromEntries(window.testAlbums.map(({id})=>[id,id==='bad' ? [] : [{path:id,title:id}]]));
+    const query={genre:'Ambient',year:2010,category:'crates'};
+    const play=(action,input)=>desktopControl(action,null,input);
+    async function seeded(seed,run) {
+      const original=Math.random;
+      Math.random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
+      try{return await run();}finally{Math.random=original;}
+    }
+    const seq={One:[],Two:[]}, seeds={One:1,Two:12345};
+    for(let i=0;i<6;i++)for(const crateName of ['One','Two']){
+      // Leave both scoped histories intact while resetting the active record to the same neutral album.
+      await play('playMusicById',{albumId:'out'});
+      const chosen=await seeded(seeds[crateName]+i,()=>play('playCollectionMusic',{...query,crateName}));
+      seq[crateName].push(chosen.album.toLowerCase());
+    }
+    await play('playMusicById',{albumId:'copy'});
+    await desktopControl('pause');
+    const paused=desktopPlayback();
+    const onGlobal=(action,seed)=>seeded(seed,()=>play(action,{artist:'Studio',genre:'Ambient',year:2010}));
+    // Failed output/decoder confirmation must not consume this choice.
+    window.testPlayError='Output rejected';let failure;
+    try{await onGlobal('playMusic',99);}catch(e){failure=String(e);}
+    const failed=window.audioCommands.at(-1).path;
+    window.testPlayError=null;
+    const confirmed=await onGlobal('playArtist',99);
+    const global=[confirmed.album.toLowerCase()];
+    for(let i=0;i<5;i++)global.push((await onGlobal(i%2?'playArtist':'playMusic',200+i)).album.toLowerCase());
+    const exact=await play('playMusicById',{albumId:'copy'});
+    const named=await play('playMusic',{artist:'Studio',album:'Beta'});
+    return {seq,paused,failure,failed,confirmed,global,exact,named};
+  });
+  const expected=['alpha','beta','gamma'];
+  for(const seq of [values.seq.One,values.seq.Two,values.global]){
+    assert.deepEqual(seq.slice(0,3).sort(),expected);
+    assert.deepEqual(seq.slice(3).sort(),expected);
+    assert.notEqual(seq[2],seq[3]);
+  }
+  assert.notDeepEqual(values.seq.One,values.seq.Two);
+  assert(values.seq.One.join('/')!=='alpha/beta/gamma/alpha/beta/gamma');
+  assert.equal(values.paused.playback,'paused');
+  assert.equal(values.paused.albumId,'copy');
+  assert.match(values.failure,/Output rejected/);
+  assert.equal(values.failed,values.confirmed.albumId);
+  assert.notEqual(values.confirmed.album.toLowerCase(),'alpha');
+  assert.equal(values.exact.albumId,'copy');
+  assert.equal(values.named.albumId,'b');
+});
+
+test('open music safely replays a sole playable album and never broadens an empty or expired category', async () => {
+  const values=await page.evaluate(async()=>{
+    const now=Date.now()/1000;
+    window.testAlbums=[
+      {id:'yes',artist:'Sole',title:'Solo',genre:'Solo',first_seen:now},
+      {id:'offline',artist:'Sole',title:'Offline',genre:'Solo',first_seen:now},
+      {id:'old',artist:'Else',title:'Outside',genre:'Else',first_seen:now-29*86400}
+    ];
+    window.testAlbumTracks={offline:[],yes:[{path:'yes',title:'Solo'}],old:[{path:'old',title:'Outside'}]};
+    const years=[];
+    for(let i=0;i<3;i++)years.push((await desktopControl('playCollectionMusic',null,{category:'new'})).albumId);
+    window.testAlbumTracks.yes=[];
+    let missing;try{await desktopControl('playCollectionMusic',null,{category:'new'});}catch(e){missing=String(e);}
+    return {years,missing,tracks:window.audioCommands.filter(item=>item.command==='play_track').map(item=>item.path)};
+  });
+  assert.deepEqual(values.years,['yes','yes','yes']);
+  assert.deepEqual(values.tracks,['yes','yes','yes']);
+  assert.match(values.missing,/abspielbaren Titel/);
+});
 
 test('cover lookup distinguishes missing artwork and reserves AI offers for an individual search', async () => {
   await page.evaluate(async () => {
@@ -2276,7 +2636,10 @@ test('HEOS shows an accessible green spinner during discovery and connection, th
   assert.equal(await status.textContent(), 'Switching audio output…');
   assert.equal(await status.locator('.heos-spinner').count(), 0);
   const rowBox = await row.boundingBox(), indicatorBox = await connecting.boundingBox();
-  assert.ok(Math.abs(rowBox.x + rowBox.width - indicatorBox.x - indicatorBox.width) < 1);
+  // Its rotating square bounding box expands diagonally while the visible circular edge stays fixed.
+  const diameter = await connecting.evaluate(el => el.offsetWidth);
+  const indicatorRight = indicatorBox.x + (indicatorBox.width + diameter) / 2;
+  assert.ok(Math.abs(rowBox.x + rowBox.width - indicatorRight) < 1);
   assert.equal(await page.locator('#audioDialog .heos-spinner').count(), 1);
   await page.evaluate(() => failHeos('The speaker did not fetch the audio stream.'));
   await page.waitForFunction(() => document.getElementById('heosStatus').textContent.includes('did not fetch'));

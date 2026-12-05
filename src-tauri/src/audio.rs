@@ -11,7 +11,7 @@ mod output;
 pub(crate) use output::AudioBus;
 pub use vinyl::Lead;
 pub enum Cmd {
-    Play { path: String, duration: Option<Duration>, id: u64, lead: Option<Lead>, after: Option<u64>, last_track: bool, runout_seconds: u32, change: bool },
+    Play { path: String, duration: Option<Duration>, id: u64, lead: Option<Lead>, after: Option<u64>, last_track: bool, runout_seconds: u32, change: bool, confirmed: Option<tokio::sync::oneshot::Sender<crate::R<()>>> },
     Runout(u64, u32, bool),
     VinylVolume(u8),
     Timeline(bool),
@@ -58,6 +58,10 @@ fn append_tail(sink: &Sink, started: &Arc<AtomicBool>, duration: &Arc<AtomicU32>
 
 fn open_music(path: &str) -> crate::R<Decoder<BufReader<File>>> {
     Decoder::new(BufReader::new(File::open(path).map_err(crate::err)?)).map_err(crate::err)
+}
+
+pub(crate) fn check_track(path: &str) -> crate::R<()> {
+    open_music(path).map(drop)
 }
 
 #[tauri::command]
@@ -140,11 +144,13 @@ impl Player {
                 loop {
                     let metering = spectrum_on.load(Ordering::Relaxed);
                     match rx.recv_timeout(Duration::from_millis(if metering || change_armed.load(Ordering::Relaxed) { 40 } else { 250 })) {
-                        Ok(Cmd::Play { path, duration, id: playback_id, lead, after, last_track, runout_seconds, change }) => {
+                        Ok(Cmd::Play { path, duration, id: playback_id, lead, after, last_track, runout_seconds, change, confirmed }) => {
                             media = None;
                             if let Err(e) = &local {
                                 if playback_bus.local() {
-                                    let _ = app.emit("playback-error", (Some(playback_id), format!("No local audio device: {e}")));
+                                    let error = format!("No local audio device: {e}");
+                                    if let Some(reply) = confirmed { let _ = reply.send(Err(error)); }
+                                    else { let _ = app.emit("playback-error", (Some(playback_id), error)); }
                                     continue;
                                 }
                             }
@@ -189,10 +195,12 @@ impl Player {
                                     }
                                     sink = Some(s);
                                     cover_intro = Some(playback_id);
+                                    if let Some(reply) = confirmed { let _ = reply.send(Ok(())); }
                                     let _ = app.emit("track-started", playback_id);
                                 }
                                 Err(e) => {
-                                    let _ = app.emit("playback-error", (Some(playback_id), e));
+                                    if let Some(reply) = confirmed { let _ = reply.send(Err(e)); }
+                                    else { let _ = app.emit("playback-error", (Some(playback_id), e)); }
                                 }
                             }
                         }

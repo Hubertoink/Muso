@@ -5,6 +5,8 @@ mod archive;
 mod shared_atmos;
 mod audio;
 mod covers;
+mod desktop_control;
+mod single_instance;
 mod mp3_tags;
 mod crates;
 mod db;
@@ -292,14 +294,28 @@ async fn transfer_library_art(app: AppHandle, importing: bool) -> R<Option<archi
 }
 
 #[tauri::command]
-fn get_tracks(state: State<'_, AppState>, album_id: String) -> R<Vec<db::Track>> {
-    db::tracks(&*state.db.lock().map_err(err)?, &album_id).map_err(err)
+async fn get_tracks(state: State<'_, AppState>, album_id: String, playable_start: Option<bool>) -> R<Vec<db::Track>> {
+    let tracks = db::tracks(&*state.db.lock().map_err(err)?, &album_id).map_err(err)?;
+    if playable_start != Some(true) { return Ok(tracks); }
+    tauri::async_runtime::spawn_blocking(move || {
+        tracks.into_iter().skip_while(|track| audio::check_track(&track.path).is_err()).collect()
+    }).await.map_err(err)
 }
 
 #[tauri::command]
-async fn play_track(app: AppHandle, state: State<'_, AppState>, path: String, duration: Option<f64>, playback_id: Option<u64>, vinyl_lead: Option<audio::Lead>, after_playback_id: Option<u64>, last_track: Option<bool>, runout_seconds: Option<u32>, change_at_end: Option<bool>) -> R<()> {
-    state.player.send(audio::Cmd::Play { path, duration: duration.and_then(|s| std::time::Duration::try_from_secs_f64(s).ok()), id: playback_id.unwrap_or_default(), lead: vinyl_lead, after: after_playback_id,
-        last_track: last_track.unwrap_or(false), runout_seconds: runout_seconds.unwrap_or(0), change: change_at_end.unwrap_or(false) });
+async fn play_track(app: AppHandle, state: State<'_, AppState>, path: String, duration: Option<f64>, playback_id: Option<u64>, vinyl_lead: Option<audio::Lead>, after_playback_id: Option<u64>, last_track: Option<bool>, runout_seconds: Option<u32>, change_at_end: Option<bool>, requested_output: Option<heos::RequestedOutput>) -> R<()> {
+    let (confirmed, receipt) = if requested_output.is_some() {
+        let file = path.clone();
+        tauri::async_runtime::spawn_blocking(move || audio::check_track(&file)).await.map_err(err)??;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        (Some(sender), Some(receiver))
+    } else { (None, None) };
+    let command = audio::Cmd::Play { path, duration: duration.and_then(|s| std::time::Duration::try_from_secs_f64(s).ok()), id: playback_id.unwrap_or_default(), lead: vinyl_lead, after: after_playback_id,
+        last_track: last_track.unwrap_or(false), runout_seconds: runout_seconds.unwrap_or(0), change: change_at_end.unwrap_or(false), confirmed };
+    if let (Some(output), Some(receipt)) = (requested_output, receipt) {
+        return app.state::<heos::Heos>().play_requested(&app, output, command, receipt).await;
+    }
+    state.player.send(command);
     app.state::<heos::Heos>().playback(&app, true, true).await;
     Ok(())
 }
@@ -589,6 +605,21 @@ async fn set_presenter(app: AppHandle, display: Option<(i32, i32)>) -> R<()> {
 }
 
 fn main() {
+    let mut context = tauri::generate_context!();
+    let background = std::env::var_os("DASHBO_MUSO_BACKGROUND").as_deref() == Some(std::ffi::OsStr::new("1"));
+    let _instance_guard = match single_instance::acquire(&context.config().identifier, background) {
+        Ok(Some(guard)) => guard,
+        Ok(None) => return,
+        Err(error) => { eprintln!("Muso: {error}"); return; }
+    };
+    // Apply this before Tauri creates the native window. Hiding it in setup
+    // would still briefly activate it and interrupt the dashboard's input.
+    if background {
+        if let Some(main) = context.config_mut().app.windows.iter_mut().find(|w| w.label == "main") {
+            main.visible = false;
+            main.focus = false;
+        }
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -605,6 +636,7 @@ fn main() {
             }
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
+            app.manage(desktop_control::Pending::default());
             let db_path = data_dir.join("muso.db");
             let mut conn = db::open(&db_path)?;
             if let Err(e) = paintings::rename_legacy(&mut conn, &data_dir) {
@@ -642,6 +674,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            desktop_control::desktop_control_ready, desktop_control::desktop_control_reply,
             heos::heos_rooms,
             heos::heos_output,
             heos::heos_group,
@@ -697,6 +730,6 @@ fn main() {
             open_image_folder,
             generate_atmospheres
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Muso");
 }

@@ -842,12 +842,8 @@ async function loadAlbums() {
   annotateGenres(albums);
   const byId = new Map(albums.map(a => [a.id, a]));
   albumsById = byId;
-  const represented = new Set();
   for (const a of albums) {
-    const artists = (a.members || []).map(id => {
-      represented.add(id);
-      return byId.get(id)?.artist || '';
-    });
+    const artists = (a.members || []).map(id => byId.get(id)?.artist || '');
     a.search = [a.artist, a.title, a.year, ...artists].join(' ').toLowerCase();
   }
   // Show guest tracks on their principal artist's complete release in both browsing modes.
@@ -861,16 +857,26 @@ async function loadAlbums() {
     if (a.members?.length) return a.members.length === 1 && groupedMembers.has(a.members[0]) && !compilationMembers.has(a.members[0]);
     return !groupedMembers.has(a.id) || compilationMembers.has(a.id);
   });
-  titleAlbums = albums.filter(a => !represented.has(a.id));
+  titleAlbums = completeReleases(albums);
   albumCrates.renderDock();
   refreshRecent();
   applyLibraryOrder();
 }
+function completeReleases(albums) {
+  const members = new Set(albums.flatMap(album => album.members || []));
+  return albums.filter(album => !members.has(album.id));
+}
+function isRecentAlbum(album, now) {
+  return album.first_seen * 1000 + recentWindow > now;
+}
+function recentInOrder(albums, now) {
+  return albums.filter(album => isRecentAlbum(album, now))
+    .sort((a, b) => b.first_seen - a.first_seen || titleOrder.compare(a.title, b.title));
+}
 function refreshRecent() {
   clearTimeout(expiryTimer);
   const now = Date.now();
-  recentAlbums = scopedAlbums(titleAlbums).filter(a => a.first_seen * 1000 + recentWindow > now)
-    .sort((a, b) => b.first_seen - a.first_seen || titleOrder.compare(a.title, b.title));
+  recentAlbums = recentInOrder(scopedAlbums(titleAlbums), now);
   newButton.disabled = !recentAlbums.length;
   if (recentAlbums.length) {
     const delay = recentAlbums.at(-1).first_seen * 1000 + recentWindow - now;
@@ -3101,5 +3107,312 @@ window.addEventListener('keydown', (e) => {
 
 window.addEventListener('resize', layout);
 window.addEventListener('contextmenu', (e) => e.preventDefault());
+
+function desktopSleeves() {
+  const album = state.playing?.album || focused();
+  const index = album ? state.albums.findIndex(entry => entry.id === album.id || entry.members?.includes(album.id)) : -1;
+  return [index > 0 ? state.albums[index - 1] : null, album, index >= 0 ? state.albums[index + 1] : null];
+}
+function desktopCoverKey(album) {
+  return album?.art ? album.cover_file || album.id + '.jpg' : null;
+}
+function desktopPlayback() {
+  const p = state.playing, track = p?.tracks[p.index];
+  const [left, album, right] = desktopSleeves();
+  return {
+    playback: !p || p.ended ? 'stopped' : p.paused ? 'paused' : 'playing',
+    hasRecord: !!p, canPlay: !!album, albumId: album?.id || null, album: album?.title || '', artist: track?.artist || album?.artist || '',
+    albumArtist: album?.artist || '', year: album?.year || null, genre: album?.genreName ?? album?.genre?.trim() ?? '',
+    title: track?.title || '', coverKey: desktopCoverKey(album), sleeveKeys: [desktopCoverKey(left), desktopCoverKey(right)],
+    output: heosOutput.output, outputName: heosOutput.outputName
+  };
+}
+function spokenName(name) {
+  return String(name || '').normalize('NFKC').toLocaleLowerCase('de')
+    .replaceAll('ä', 'ae').replaceAll('ö', 'oe').replaceAll('ü', 'ue').replaceAll('ß', 'ss')
+    .normalize('NFKD').replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+const dnbNames = new Set(['dnb', 'd n b', 'd b', 'd and b', 'drum bass', 'drum n bass', 'drum and bass',
+  'drum und bass', 'drumandbass', 'drumnbass']);
+function spokenGenre(name) {
+  const key = spokenName(name);
+  return dnbNames.has(key) ? 'drum and bass' : key;
+}
+
+function catalogYear(value) {
+  return Number.isInteger(value) && value >= 1 && value <= 9999 ? value : null;
+}
+
+async function desktopCrates() {
+  return (await invoke('library_crates', {change:null})).lists;
+}
+async function collectionAlbums(library, query) {
+  if (query.category === 'new') return recentInOrder(completeReleases(library), Date.now());
+  let lists = await desktopCrates();
+  if (query.crateName != null) {
+    const normalized = name => name.trim().normalize('NFKC').toLocaleLowerCase('de');
+    const requested = normalized(query.crateName);
+    lists = lists.filter(list => normalized(list.name) === requested);
+    if (!lists.length) throw new Error('Die angegebene Crate wurde in Muso nicht gefunden.');
+    if (lists.length > 1) throw new Error('Mehrere Muso-Crates haben diesen Namen.');
+  }
+  const byId = new Map(library.map(album => [album.id, album]));
+  const ids = new Set(lists.flatMap(list => list.albums.map(entry => entry.id)));
+  return Array.from(ids, id => byId.get(id)).filter(Boolean);
+}
+const currentDesktopAlbum = () => state.playing?.album || focused();
+const validAlbumId = id => typeof id === 'string' && id.length > 0 && id === id.trim()
+  && !/\p{Cc}/u.test(id) && new TextEncoder().encode(id).length <= 160;
+
+// A second file/edition of the same artist and title still sounds like the same album.
+function desktopAlbumIdentity(album) {
+  const name = value => spokenName(value) || String(value || '').normalize('NFKC').trim().toLowerCase();
+  return JSON.stringify([name(album.artist), name(album.title)]);
+}
+function sameDesktopRelease(a, b) {
+  return !!a && !!b && (a.id === b.id || a.members?.includes(b.id) || b.members?.includes(a.id)
+    || desktopAlbumIdentity(a) === desktopAlbumIdentity(b));
+}
+
+function desktopReleaseNames(library) {
+  const parentNames = new Map();
+  for (const album of library) {
+    for (const member of album.members || []) if (!parentNames.has(member)) parentNames.set(member, desktopAlbumIdentity(album));
+  }
+  return album => parentNames.get(album.id) || desktopAlbumIdentity(album);
+}
+
+function groupDesktopEditions(records, groupName) {
+  const editions = new Map();
+  for (const album of records) {
+    const key = groupName(album);
+    if (!editions.has(key)) editions.set(key, []);
+    editions.get(key).push(album);
+  }
+  return editions;
+}
+
+// One confirmed cycle per filter; switching between a few rooms/crates preserves their positions.
+const desktopShuffleCycles = new Map();
+function openPlaybackOrder(records, library, scope) {
+  const groupName = desktopReleaseNames(library);
+  const editions = groupDesktopEditions(records, groupName);
+  const prior = desktopShuffleCycles.get(scope);
+  const heard = new Set([...(prior?.heard || [])].filter(key => editions.has(key)));
+  const current = state.playing?.album;
+  const currentName = current ? groupName(current) : null;
+
+  // Shuffle albums, not physical copies. Look up tracks lazily so unplugged drives
+  // can be skipped, and an unavailable edition can fall through to a playable copy.
+  const names = [...editions.keys()];
+  for (let i = names.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [names[i], names[j]] = [names[j], names[i]];
+  }
+  const unseen = [], repeats = [], previous = [], active = [];
+  for (const name of names) {
+    const copies = editions.get(name);
+    if (name === currentName) active.push(copies);
+    else if (name === prior?.last) previous.push(copies);
+    else if (heard.has(name)) repeats.push(copies);
+    else unseen.push(copies);
+  }
+  return {
+    records: [...unseen, ...repeats, ...previous, ...active].flat(),
+    confirm(album) {
+      const key = groupName(album);
+      if (heard.has(key)) heard.clear();
+      heard.add(key);
+      desktopShuffleCycles.delete(scope);
+      desktopShuffleCycles.set(scope, {heard, last:key});
+      if (desktopShuffleCycles.size > 24) desktopShuffleCycles.delete(desktopShuffleCycles.keys().next().value);
+    }
+  };
+}
+
+let previousOtherSuggestions = {scope:null, albumId:null};
+function alternativeOrder(records, library, current, excludedIds, cursor) {
+  const groupName = desktopReleaseNames(library);
+  const excluded = new Set(excludedIds);
+  if (current) excluded.add(current.id);
+  const blocked = new Set(excluded);
+  for (const album of library) {
+    if (excluded.has(album.id)) for (const member of album.members || []) blocked.add(member);
+    if (album.members?.some(member => excluded.has(member))) blocked.add(album.id);
+  }
+  const blockedNames = new Set(library.filter(album => blocked.has(album.id)).map(groupName));
+  if (current) blockedNames.add(groupName(current));
+  // Group copies before rotating so non-adjacent crate entries cannot create an A/B loop.
+  const editions = groupDesktopEditions(records, groupName);
+  for (const [name, group] of editions) for (const album of group) album.alternativeKey = name;
+  const groups = [...editions.values()];
+  let pivot = cursor ? groups.findIndex(group => group.some(album => album.id === cursor)) : -1;
+  if (pivot < 0 && current) pivot = groups.findIndex(group => group.some(album => album.id === current.id));
+  if (pivot < 0 && current) pivot = groups.findIndex(group => group.some(album => sameDesktopRelease(album, current)));
+  const ordered = pivot < 0 ? groups : [...groups.slice(pivot + 1), ...groups.slice(0, pivot + 1)];
+  return ordered.flat().filter(album => !blocked.has(album.id) && !blockedNames.has(album.alternativeKey));
+}
+
+async function libraryMusic(query, suggest, mode = 'library') {
+  const other = mode === 'other';
+  const scoped = mode === 'collection' || (mode !== 'library' && query?.category != null);
+  const artist = spokenName(query?.artist), title = spokenName(query?.album), genre = spokenGenre(query?.genre);
+  const year = catalogYear(query?.year);
+  if (!query || (query.year != null && year === null) || ['artist','album','genre'].some((key, index) => query[key] != null && ![artist,title,genre][index])) {
+    throw new Error('Ungültige Muso-Suchanfrage.');
+  }
+  if ((scoped ? !['new', 'crates'].includes(query.category) : query.category != null)
+    || (query.crateName != null && (query.category !== 'crates' || typeof query.crateName !== 'string' || !query.crateName.trim()))) {
+    throw new Error('Ungültige Muso-Kategorie oder Crate.');
+  }
+  if ((mode === 'exact' && query.albumId == null) || (query.albumId != null && !validAlbumId(query.albumId)) || (query.excludeAlbumIds != null &&
+    (!other || !Array.isArray(query.excludeAlbumIds) || query.excludeAlbumIds.length > 128 || !query.excludeAlbumIds.every(validAlbumId)))) {
+    throw new Error('Ungültige Muso-Album-ID.');
+  }
+  if (!suggest && !other && !scoped && !artist && !title && !genre && year === null && query.albumId == null) throw new Error('Interpret, Genre, Album oder Jahr angeben.');
+  const [library, genres] = await Promise.all([invoke('get_albums'), invoke('genre_state')]);
+  const parents = new Map(genres.genres.map(g => [spokenGenre(g.name), spokenGenre(g.parent)]));
+  const catalog = scoped ? await collectionAlbums(library, query) : library;
+  const matches = [];
+  for (const album of catalog) {
+    if ((query.albumId != null && album.id !== query.albumId) || !album.artist?.trim() || !album.title?.trim() || (artist && artist !== spokenName(album.artist))
+      || (title && title !== spokenName(album.title)) || (year !== null && year !== catalogYear(album.year))) continue;
+    const assigned = genres.albums[album.id];
+    const label = (assigned?.genre || assigned?.tag || album.genre || '').trim() || null;
+    const key = spokenGenre(label);
+    if (genre && genre !== key && genre !== parents.get(key)) continue;
+    matches.push({...album, genreName:label, year:catalogYear(album.year)});
+  }
+  // Prefer a complete release over individual sleeves for the same matching tracks.
+  let records = scoped ? matches : completeReleases(matches)
+    .sort((a,b) => titleOrder.compare(a.title,b.title) || titleOrder.compare(a.artist,b.artist) || a.id.localeCompare(b.id));
+  const current = currentDesktopAlbum();
+  const filter = [artist, title, genre, year, query.albumId, query.category,
+    query.crateName?.trim().normalize('NFKC').toLocaleLowerCase('de'), spokenName(query.room)];
+  const scope = other && suggest ? JSON.stringify([...filter, current?.id]) : null;
+  const shuffle = !suggest && !other && !title && query.albumId == null
+    ? openPlaybackOrder(records, library, JSON.stringify(filter)) : null;
+  if (shuffle) records = shuffle.records;
+  if (other) records = alternativeOrder(records, library, current, query.excludeAlbumIds || [],
+    suggest && previousOtherSuggestions.scope === scope ? previousOtherSuggestions.albumId : null);
+  if (!suggest && title && new Set(records.map(a => spokenName(a.artist))).size > 1) {
+    throw new Error('Mehrere Interpreten haben ein Album mit diesem Titel. Bitte nenne den Interpreten.');
+  }
+  const choices = [], seen = new Set();
+  for (const album of records) {
+    const key = other ? album.alternativeKey : JSON.stringify([spokenName(album.artist), spokenName(album.title), album.year]);
+    if (seen.has(key)) continue;
+    // The local decoder checks that the first track can actually be opened, including on removable drives.
+    const tracks = await invoke('get_tracks', {albumId:album.id, playableStart:true});
+    if (!tracks.length || (other && sameDesktopRelease(album, currentDesktopAlbum())) || (query.category === 'new' && !isRecentAlbum(album, Date.now()))) continue;
+    if (!suggest) return {album,tracks,shuffle};
+    choices.push({albumId:album.id, artist:album.artist, album:album.title, genre:album.genreName, year:album.year});
+    seen.add(key);
+    if (choices.length === 3) break;
+  }
+  if (suggest) {
+    if (other && choices.length) previousOtherSuggestions = {scope, albumId:choices[0].albumId};
+    return choices;
+  }
+  if (other) throw new Error('Muso hat kein anderes abspielbares Album gefunden, das zu dieser Auswahl passt.');
+  if (records.length) throw new Error('Die passenden Alben enthalten keine abspielbaren Titel.');
+  if (year !== null) throw new Error(`In Muso wurde kein Album aus dem Jahr ${year} mit diesen Kriterien gefunden.`);
+  if (scoped) throw new Error(query.category === 'new' ? 'Unter NEU wurde kein passendes Album gefunden.' : 'In den gewählten Crates wurde kein passendes Album gefunden.');
+  if (title) throw new Error('Das angeforderte Album ist mit diesen Kriterien nicht in Muso vorhanden.');
+  if (genre) throw new Error('In Muso wurde kein Album für dieses Genre und die angegebenen Kriterien gefunden.');
+  throw new Error('In Muso wurde kein Album dieses Interpreten gefunden.');
+}
+
+async function desktopPlayMusic(query, mode = 'library') {
+  const {album, tracks, shuffle} = await libraryMusic(query, false, mode);
+  let pid = heosOutput.output, name = 'Dieser Computer';
+  if (query.room != null || pid != null) {
+    const choices = await heosOutput.remoteOutput('outputs');
+    const matches = choices.filter(device => query.room == null ? device.id === pid : spokenName(device.name) === spokenName(query.room));
+    if (matches.length !== 1) throw new Error(matches.length
+      ? 'Mehrere HEOS-Ausgänge entsprechen diesem Raum.' : 'Der angeforderte HEOS-Raum ist nicht erreichbar.');
+    ({id:pid, name} = matches[0]);
+  }
+  if (mode === 'other' && sameDesktopRelease(album, currentDesktopAlbum())) throw new Error('Dieses Album ist bereits ausgewählt.');
+  if (query.category === 'new' && !isRecentAlbum(album, Date.now())) throw new Error('Dieses Album ist inzwischen aus NEU abgelaufen.');
+  const request = ++albumRequest;
+  const p = {album, tracks, index:0, paused:false, ended:false, remaining:[], playbackId:++playbackId};
+  await invoke('play_track', {path:tracks[0].path, duration:tracks[0].duration, playbackId:p.playbackId,
+    vinylLead:vinylSounds.checked ? 'drop' : null, lastTrack:tracks.length === 1, ...vinylTail(p),
+    requestedOutput:{pid, name, select:query.room != null}});
+  if (request !== albumRequest) throw new Error('Die Wiedergabe wurde zwischenzeitlich geändert.');
+  shuffle?.confirm(album);
+  heosOutput.confirmOutput(pid);
+  const queued = albumQueue.find(entry => entry.album.id === album.id);
+  if (queued) removeQueued(queued);
+  personalSets.clear();
+  state.playing = p;
+  if (!tvActive || state.view === 'album') displayAlbum(album);
+  else updatePlayUi();
+  return {albumId:album.id, artist:album.artist, album:album.title, room:name, year:album.year};
+}
+
+listen('requested-output-lost', () => {
+  if (!state.playing) return;
+  Object.assign(state.playing, {paused:true, ended:true, inGroove:false});
+  updatePlayUi();
+});
+async function desktopControl(action, value, query) {
+  const p = state.playing;
+  switch (action) {
+    case 'status': break;
+    case 'listCrates':
+      if (query != null) throw new Error('Beim Auflisten der Crates ist keine Suchanfrage erlaubt.');
+      return (await desktopCrates()).map(list => list.name);
+    case 'findCollectionMusic': return libraryMusic(query, true, 'collection');
+    case 'playCollectionMusic': return desktopPlayMusic(query, 'collection');
+    case 'findOtherMusic': return libraryMusic(query, true, 'other');
+    case 'playOtherMusic': return desktopPlayMusic(query, 'other');
+    case 'playMusicById': return desktopPlayMusic(query, 'exact');
+    case 'findMusic': return libraryMusic(query, true);
+    case 'playArtist':
+      if (!spokenName(query?.artist)) throw new Error('Ein Interpret wird benötigt.');
+      return desktopPlayMusic(query);
+    case 'playMusic': return desktopPlayMusic(query);
+    case 'open':
+      if (state.view === 'album') closeAlbum();
+      break;
+    case 'play':
+      if (!p && focused()) await openLibraryAlbum(focused());
+      else if (p && (p.paused || p.ended)) await togglePlay();
+      break;
+    case 'pause': if (p && !p.paused && !p.ended) await togglePlay(); break;
+    case 'next': await next(); break;
+    case 'previous': await prev(); break;
+    case 'volume': return playerVolume.remoteVolume(null);
+    case 'setVolume': return playerVolume.remoteVolume(value);
+    case 'outputs': case 'selectOutput': return heosOutput.remoteOutput(action, value);
+    case 'cover': {
+      const offset = value === -1 || value === 1 ? value : 0;
+      const album = desktopSleeves()[offset + 1];
+      const key = desktopCoverKey(album);
+      if (!key) return null;
+      const response = await fetch(coverUrl(album, 'thumb'));
+      if (!response.ok) return null;
+      const blob = await response.blob();
+      if (blob.size > 768 * 1024) return null;
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({key, url:reader.result});
+        reader.onerror = () => reject(new Error('Cannot read artwork'));
+        reader.readAsDataURL(blob);
+      });
+    }
+    default: throw new Error('Unknown Muso control command');
+  }
+  return desktopPlayback();
+}
+listen('desktop-control', async ({payload:{id, action, value, query}}) => {
+  let result = null, error = null;
+  try { result = await desktopControl(action, value, query); }
+  catch (e) { error = String(e); }
+  await invoke('desktop_control_reply', {id, result, error});
+}).then(() => invoke('desktop_control_ready')).catch(e => console.warn('Desktop control unavailable', e));
 
 boot().catch((e) => toast(String(e), 8000));

@@ -57,26 +57,26 @@ function createPlayerVolume(invoke, heos, toast, onClose) {
     if (restoreFocus) button.focus({preventScroll:true});
     onClose();
   }
+  async function readTarget() {
+    await sending;
+    const pid = heos.output;
+    if (pid == null) return {pid, value:await invoke('local_volume'), label:'Muso volume'};
+    const snapshot = await heos.readLevels();
+    const control = snapshot.controls.find(c => c.group) ?? snapshot.controls.find(c => c.id === pid);
+    if (!control || pid !== heos.output) throw new Error('The HEOS output has changed.');
+    return {pid, session:snapshot.session, id:control.id, group:control.group, lastValue:control.value,
+      value:control.value, label:'Volume · ' + control.name};
+  }
   async function refresh(opening = false) {
     if (!opening && capsule.classList.contains('open')) return;
     const version = ++visit, pid = heos.output;
     try {
-      await sending;
-      let value, route = {pid}, label = 'Muso volume';
-      if (pid == null) value = await invoke('local_volume');
-      else {
-        const snapshot = await heos.readLevels();
-        const control = snapshot.controls.find(c => c.group) ?? snapshot.controls.find(c => c.id === pid);
-        if (!control) throw new Error('The HEOS output has changed.');
-        value = control.value;
-        route = {pid, session:snapshot.session, id:control.id, group:control.group, lastValue:value};
-        label = 'Volume · ' + control.name;
-      }
+      const route = await readTarget();
       if (version !== visit || pid !== heos.output) return;
-      paint(value);
+      paint(route.value);
       if (!opening) return;
       target = route;
-      range.setAttribute('aria-label', label);
+      range.setAttribute('aria-label', route.label);
       range.disabled = false;
       range.focus({preventScroll:true});
     } catch (e) {
@@ -139,5 +139,17 @@ function createPlayerVolume(invoke, heos, toast, onClose) {
   document.addEventListener('pointerdown', e => {
     if (!controls.contains(e.target) && capsule.classList.contains('open')) close();
   }, true);
-  return {close, refresh, settled:() => sending};
+  async function remoteVolume(value) {
+    const route = await readTarget();
+    if (value == null) return route.value;
+    if (route.pid !== heos.output) throw new Error('The audio output has changed.');
+    if (route.pid == null) await invoke('local_volume', {value, save:true});
+    else await heos.writeLevel({session:route.session, id:route.id, group:route.group, value});
+    if (route.pid === heos.output) {
+      if (target?.pid === route.pid) target.lastValue = value;
+      paint(value);
+    }
+    return value;
+  }
+  return {close, refresh, remoteVolume, settled:() => sending};
 }

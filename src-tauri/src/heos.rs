@@ -21,6 +21,7 @@ pub(crate) struct Heos(Mutex<Controller>, AtomicBool);
 struct Controller {
     host: Option<Ipv4Addr>,
     session: Option<stream::Session>,
+    stop_on_disconnect: bool,
 }
 #[derive(Serialize)]
 pub(crate) struct Rooms {
@@ -29,7 +30,25 @@ pub(crate) struct Rooms {
     groups: Vec<Group>,
     output: Option<i64>,
 }
+#[derive(serde::Deserialize)]
+pub(crate) struct RequestedOutput {
+    pid: Option<i64>,
+    name: String,
+    select: bool,
+}
+
 impl Controller {
+    fn disconnected(&mut self, app: &AppHandle, reason: String) {
+        if self.stop_on_disconnect {
+            app.state::<crate::AppState>().player.send(crate::audio::Cmd::Stop);
+            app.state::<Heos>().ended();
+            let _ = app.emit("requested-output-lost", ());
+        }
+        self.stop_on_disconnect = false;
+        self.session = None;
+        let _ = app.emit("heos-disconnected", reason);
+    }
+
     fn rooms(&self, players: Vec<Room>, groups: Vec<Group>) -> Rooms {
         Rooms {
             host: self.host,
@@ -109,8 +128,7 @@ async fn route(
             };
             if missed >= 5 {
                 let error = s.connection_error("The speaker stopped reading the audio stream.");
-                ctl.session = None;
-                let _ = handle.emit("heos-disconnected", error);
+                ctl.disconnected(&handle, error);
                 break;
             }
         }
@@ -168,6 +186,35 @@ async fn set_transport(
 }
 
 impl Heos {
+    pub async fn play_requested(&self, app: &AppHandle, target: RequestedOutput,
+        command: crate::audio::Cmd, receipt: tokio::sync::oneshot::Receiver<crate::R<()>>) -> crate::R<()> {
+        // Hold the route until both the HEOS stream and the audio thread confirm.
+        let mut ctl = self.0.lock().await;
+        let active = ctl.session.as_ref().map(|session| session.pid);
+        if (!target.select || target.pid.is_none()) && target.pid != active {
+            return Err("Die Muso-Ausgabe wurde zwischenzeitlich geändert.".into());
+        }
+        if let Some(pid) = target.pid {
+            let mut client = ctl.client().await?;
+            let (players, groups) = client.rooms().await?;
+            let named = groups.iter().filter(|g| g.name == target.name).map(Group::leader)
+                .chain(players.iter().filter(|p| p.name == target.name && !groups.iter()
+                    .any(|g| g.players.iter().any(|member| member.pid == p.pid))).map(|p| p.pid))
+                .collect::<Vec<_>>();
+            if named.as_slice() != [pid] { return Err("Der HEOS-Raum ist nicht mehr eindeutig verfügbar.".into()); }
+            if active != Some(pid) { route(app, &mut ctl, &mut client, pid).await?; }
+            let session = ctl.session.as_mut().ok_or("HEOS-Ausgabe ist nicht aktiv.")?;
+            if !session.listening() || session.transport != Transport::Playing {
+                set_transport(&mut client, session, true).await?;
+            }
+        }
+        app.state::<crate::AppState>().player.send(command);
+        receipt.await.map_err(crate::err)??;
+        self.1.store(true, Ordering::Release);
+        ctl.stop_on_disconnect = target.pid.is_some();
+        Ok(())
+    }
+
     pub fn ended(&self) {
         self.1.store(false, Ordering::Release);
     }
@@ -191,8 +238,7 @@ impl Heos {
         .await;
         if let Err(error) = result {
             if play {
-                ctl.session = None;
-                let _ = app.emit("heos-disconnected", error);
+                ctl.disconnected(app, error);
             } else {
                 let _ = app.emit("heos-control-error", error);
             }
@@ -208,6 +254,7 @@ pub(crate) async fn heos_output(
 ) -> Result<(), String> {
     let mut ctl = state.0.lock().await;
     let Some(pid) = pid else {
+        ctl.stop_on_disconnect = false;
         ctl.session = None;
         return Ok(());
     };
@@ -227,7 +274,9 @@ pub(crate) async fn heos_output(
     {
         return Ok(());
     }
-    route(&app, &mut ctl, &mut client, leader).await
+    route(&app, &mut ctl, &mut client, leader).await?;
+    ctl.stop_on_disconnect = false;
+    Ok(())
 }
 
 fn membership(groups: &[Group], leader: i64) -> Vec<i64> {

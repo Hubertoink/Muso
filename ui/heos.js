@@ -39,11 +39,19 @@ function createHeosOutput(invoke, listen, toast, outputChanged) {
       el('outputChoices').inert = el('groupEditor').inert = false;
     }
   }
+  async function readRooms(address = null) {
+    lastDiscovery = performance.now();
+    rooms = await invoke('heos_rooms', { address, hint: localStorage.getItem('muso.heosAddress') });
+    render();
+  }
+  async function switchOutput(pid) {
+    await invoke('heos_output', {pid});
+    rooms.output = pid;
+    render();
+  }
   async function refresh(address = null) {
     await run('Looking for HEOS speakers…', async () => {
-      lastDiscovery = performance.now();
-      rooms = await invoke('heos_rooms', { address, hint: localStorage.getItem('muso.heosAddress') });
-      render();
+      await readRooms(address);
       status.textContent = rooms.players.length ? '' : 'No HEOS rooms found. Enter the speaker’s IPv4 address and check that both devices are on the same network.';
       if (!rooms.players.length) el('heosManual').open = true;
       if (rooms.host && rooms.players.length) {
@@ -54,11 +62,7 @@ function createHeosOutput(invoke, listen, toast, outputChanged) {
     }, address ? el('heosConnect').querySelector('button') : el('heosRefresh'));
   }
   function select(pid, row) {
-    return run('Switching audio output…', async () => {
-      await invoke('heos_output', {pid});
-      rooms.output = pid;
-      render();
-    }, row);
+    return run('Switching audio output…', () => switchOutput(pid), row);
   }
   function outputRow(pid, name, detail, active, group) {
     const row = document.createElement('div');
@@ -254,7 +258,28 @@ function createHeosOutput(invoke, listen, toast, outputChanged) {
   function checkForSpeakers() {
     if (!busy && performance.now() - lastDiscovery >= 60000) refresh();
   }
-  return {openVolume, readLevels, writeLevel, checkForSpeakers, get output() { return rooms.output; }, open({fromPlayer = false} = {}) {
+  function outputChoices() {
+    return [
+      ...rooms.groups.map(g => ({id:leaderOf(g), name:g.name})),
+      ...freeRooms().map(r => ({id:r.pid, name:r.name}))
+    ];
+  }
+  async function remoteOutput(action, pid) {
+    if (busy) throw new Error('Muso is already changing audio output.');
+    busy = true;
+    try {
+      if (action === 'outputs') await readRooms();
+      else {
+        if (pid != null && !outputChoices().some(room => room.id === pid)) throw new Error('Refresh the list of outputs first.');
+        await switchOutput(pid);
+      }
+      return outputChoices();
+    } finally { busy = false; }
+  }
+  return {openVolume, readLevels, writeLevel, checkForSpeakers, remoteOutput,
+    confirmOutput(pid) { rooms.output = pid; render(); },
+    get outputName() { return outputChoices().find(choice => choice.id === rooms.output)?.name || null; },
+    get output() { return rooms.output; }, open({fromPlayer = false} = {}) {
     if (!busy) endGroup();
     dialog.classList.toggle('from-player', fromPlayer);
     dialog.showModal();
