@@ -3358,10 +3358,11 @@ listen('requested-output-lost', () => {
   Object.assign(state.playing, {paused:true, ended:true, inGroove:false});
   updatePlayUi();
 });
-async function desktopControl(action, value, query) {
+async function desktopControl(action, value, query, audio) {
   const p = state.playing;
   switch (action) {
     case 'status': break;
+    case 'audioRooms': return heosOutput.audioRooms(audio);
     case 'listCrates':
       if (query != null) throw new Error('Beim Auflisten der Crates ist keine Suchanfrage erlaubt.');
       return (await desktopCrates()).map(list => list.name);
@@ -3408,9 +3409,9 @@ async function desktopControl(action, value, query) {
   }
   return desktopPlayback();
 }
-listen('desktop-control', async ({payload:{id, action, value, query}}) => {
+listen('desktop-control', async ({payload:{id, action, value, query, audio}}) => {
   let result = null, error = null;
-  try { result = await desktopControl(action, value, query); }
+  try { result = await desktopControl(action, value, query, audio); }
   catch (e) { error = String(e); }
   await invoke('desktop_control_reply', {id, result, error});
 }).then(() => invoke('desktop_control_ready')).catch(e => console.warn('Desktop control unavailable', e));

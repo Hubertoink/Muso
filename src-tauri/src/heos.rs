@@ -6,7 +6,7 @@ mod tests;
 use protocol::{Client, Group, Room};
 use serde::Serialize;
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, BTreeSet, HashSet},
     net::{Ipv4Addr, SocketAddr},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -20,6 +20,7 @@ pub(crate) struct Heos(Mutex<Controller>, AtomicBool);
 #[derive(Default)]
 struct Controller {
     host: Option<Ipv4Addr>,
+    preset_hosts: BTreeMap<uuid::Uuid, (Ipv4Addr, Vec<i64>)>,
     session: Option<stream::Session>,
     stop_on_disconnect: bool,
 }
@@ -416,6 +417,82 @@ pub(crate) async fn heos_group(
         route(&app, &mut ctl, &mut client, leader).await?;
     }
     Ok(ctl.rooms(rooms, groups))
+}
+
+#[tauri::command]
+pub(crate) async fn heos_group_presets(state: State<'_, Heos>) -> Result<Vec<serde_json::Value>, String> {
+    let mut ctl = state.0.lock().await;
+    ctl.preset_hosts.clear();
+    let (players, _) = ctl.client().await?.rooms().await?;
+    // Presets are served by individual players. Older receivers in the same system
+    // can report "requested data not available" even when other rooms have presets.
+    let hosts: BTreeSet<_> = players.iter().filter_map(|p| p.ip).chain(ctl.host).collect();
+    let mut reads = tokio::task::JoinSet::new();
+    for host in hosts {
+        reads.spawn(async move {
+            let rows = connect(host).await?.command("group/get_group_presets?include_all=on").await?;
+            Ok::<_, String>((host, rows))
+        });
+    }
+    let mut listed = false;
+    let mut presets = BTreeMap::new();
+    while let Some(result) = reads.join_next().await {
+        let Ok(Ok((host, serde_json::Value::Array(rows)))) = result else { continue };
+        listed = true;
+        for row in rows {
+            let Some(id) = row["preset_id"].as_str().and_then(|v| v.parse::<uuid::Uuid>().ok()) else { continue };
+            let Some(devices) = row["devices"].as_array() else { continue };
+            let priority = match row["state"].as_str() {
+                Some("Active") => 0, Some("Inactive") => 1, Some("Disabled") => 2, _ => continue,
+            };
+            let rank = (priority, host);
+            if presets.get(&id).is_some_and(|(existing, _)| *existing <= rank) { continue; }
+            let members = devices.iter().filter_map(|d| d["pid"].as_i64().or_else(|| d["pid"].as_str()?.parse().ok())).collect();
+            ctl.preset_hosts.insert(id, (host, members));
+            presets.insert(id, (rank, row));
+        }
+    }
+    if !listed { return Err("Raumpresets sind auf diesem HEOS-System derzeit nicht verfügbar.".into()); }
+    Ok(presets.into_values().map(|(_, row)| row).collect())
+}
+
+#[tauri::command]
+pub(crate) async fn heos_apply_preset(
+    app: AppHandle,
+    state: State<'_, Heos>,
+    preset: uuid::Uuid,
+) -> Result<Rooms, String> {
+    let mut ctl = state.0.lock().await;
+    let (host, mut expected) = ctl.preset_hosts.get(&preset).cloned().ok_or("Bitte die Raumpresets aktualisieren.")?;
+    expected.sort_unstable();
+    let mut client = connect(host).await?;
+    let reply = client.reply(&format!("group/apply_group_preset?preset_id={preset}")).await?;
+    let message = reply["heos"]["message"].as_str().unwrap_or_default();
+    let field = |key| message.split('&').filter_map(|s| s.split_once('='))
+        .find(|(k, _)| *k == key).and_then(|(_, v)| v.parse::<i64>().ok());
+    let gid = field("gid");
+    let leader = field("leader");
+    // HEOS chooses the leader. Wait for its topology before routing the current record.
+    for _ in 0..40 {
+        let (players, groups) = client.rooms().await?;
+        let target = groups.iter().find(|g| {
+            gid.is_none_or(|id| g.gid == id) && leader.is_none_or(|pid| g.leader() == pid)
+                && membership(&groups, g.leader()) == expected
+        }).map(Group::leader).or_else(|| match expected.as_slice() {
+            [pid] if players.iter().any(|r| r.pid == *pid)
+                && !groups.iter().any(|g| g.players.iter().any(|p| p.pid == *pid)) => Some(*pid),
+            _ => None,
+        });
+        if let Some(pid) = target {
+            if ctl.session.as_ref().is_none_or(|s| s.pid != pid) {
+                route(&app, &mut ctl, &mut client, pid).await?;
+                ctl.stop_on_disconnect = false;
+            }
+            return Ok(ctl.rooms(players, groups));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Err("HEOS hat den Gruppenwechsel noch nicht bestätigt. Bitte die Räume aktualisieren.".into())
 }
 
 async fn configure_group(

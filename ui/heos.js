@@ -276,7 +276,34 @@ function createHeosOutput(invoke, listen, toast, outputChanged) {
       return outputChoices();
     } finally { busy = false; }
   }
-  return {openVolume, readLevels, writeLevel, checkForSpeakers, remoteOutput,
+  async function audioRooms(request) {
+    if (busy) throw new Error('Die Audioausgabe wird gerade geändert.');
+    busy = true;
+    try {
+      switch (request?.kind) {
+        case 'refresh':
+          await readRooms(request.address || null);
+          if (request.address && rooms.players.length) localStorage.setItem('muso.heosAddress', rooms.host);
+          break;
+        case 'group':
+          rooms = await invoke('heos_group', {members:request.members, previous:request.previous});
+          render();
+          break;
+        case 'preset':
+          rooms = await invoke('heos_apply_preset', {preset:request.id});
+          render();
+          break;
+        default: throw new Error('Unbekannte Raumaktion.');
+      }
+      let presets = [], presetError = null;
+      if (rooms.players.length) {
+        try { presets = await invoke('heos_group_presets'); }
+        catch (error) { presetError = String(error); }
+      }
+      return {players:rooms.players, groups:rooms.groups, output:rooms.output, presets, presetError};
+    } finally { busy = false; }
+  }
+  return {openVolume, readLevels, writeLevel, checkForSpeakers, remoteOutput, audioRooms,
     confirmOutput(pid) { rooms.output = pid; render(); },
     get outputName() { return outputChoices().find(choice => choice.id === rooms.output)?.name || null; },
     get output() { return rooms.output; }, open({fromPlayer = false} = {}) {

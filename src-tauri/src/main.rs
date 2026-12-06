@@ -678,6 +678,8 @@ fn main() {
             heos::heos_rooms,
             heos::heos_output,
             heos::heos_group,
+            heos::heos_group_presets,
+            heos::heos_apply_preset,
             heos::heos_levels,
             heos::heos_set_level,
             local_volume,

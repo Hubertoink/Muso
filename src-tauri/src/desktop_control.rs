@@ -21,7 +21,7 @@ pub(crate) struct Pending {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum Action { Status, Open, Play, Pause, Previous, Next, Volume, SetVolume, Cover, Outputs, SelectOutput, PlayArtist, PlayMusic, FindMusic,
+enum Action { Status, Open, Play, Pause, Previous, Next, Volume, SetVolume, Cover, AudioRooms, Outputs, SelectOutput, PlayArtist, PlayMusic, FindMusic,
     FindCollectionMusic, PlayCollectionMusic, FindOtherMusic, PlayOtherMusic, PlayMusicById, ListCrates }
 
 #[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
@@ -73,6 +73,7 @@ struct Request {
     action: Action,
     value: Option<i64>,
     query: Option<MusicQuery>,
+    audio: Option<Value>,
 }
 
 #[tauri::command]
@@ -116,7 +117,7 @@ async fn dispatch(app: &AppHandle, request: Request) -> Result<Value, String> {
     let deadline = if matches!(request.action, Action::PlayArtist | Action::PlayMusic | Action::FindMusic | Action::PlayCollectionMusic | Action::FindCollectionMusic | Action::PlayOtherMusic | Action::FindOtherMusic | Action::PlayMusicById) {
         if !request.query.as_ref().is_some_and(|q| q.valid(&request.action)) { return Err("Ungültige Muso-Suchanfrage.".into()); }
         Duration::from_secs(55)
-    } else { REPLY_TIMEOUT };
+    } else if matches!(request.action, Action::AudioRooms) { Duration::from_secs(55) } else { REPLY_TIMEOUT };
     if matches!(request.action, Action::Open) {
         let window = app.get_webview_window("main").ok_or("Muso window is unavailable")?;
         window.unminimize().and_then(|_| window.show()).and_then(|_| window.set_focus())
@@ -126,7 +127,7 @@ async fn dispatch(app: &AppHandle, request: Request) -> Result<Value, String> {
     let (sender, receiver) = oneshot::channel();
     let state = app.state::<Pending>();
     *state.reply.lock().unwrap() = Some((id.clone(), sender));
-    let message = json!({"id": id, "action": request.action, "value": request.value, "query": request.query});
+    let message = json!({"id": id, "action": request.action, "value": request.value, "query": request.query, "audio": request.audio});
     let result = match app.emit_to("main", "desktop-control", message) {
         Err(e) => Err(e.to_string()),
         Ok(_) => match timeout(deadline, receiver).await {

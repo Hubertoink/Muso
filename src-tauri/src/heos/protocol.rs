@@ -117,6 +117,8 @@ pub(super) struct Room {
     pub name: String,
     #[serde(default)]
     pub model: String,
+    #[serde(default, skip_serializing)]
+    pub ip: Option<Ipv4Addr>,
 }
 #[derive(Serialize, Deserialize)]
 pub(super) struct Member {
@@ -182,7 +184,8 @@ impl Client {
                 // Older firmware can label group replies with the player prefix.
                 if echoed != name
                     && !(name.starts_with("group/")
-                        && echoed.strip_prefix("player/") == name.strip_prefix("group/"))
+                        && (echoed.strip_prefix("player/") == name.strip_prefix("group/")
+                            || echoed.strip_prefix("group_presets/") == name.strip_prefix("group/")))
                 {
                     continue;
                 }
