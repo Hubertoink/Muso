@@ -1,4 +1,4 @@
-//! A shared folder contains immutable JPEG/JSON pairs and permanent deletion markers.
+//! Shared JPEGs are immutable. Approval atomically updates the JSON sidecar.
 //! Each computer keeps its own album matches and rebuildable playback index in SQLite.
 use crate::{db, err, paintings, R};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -24,13 +24,17 @@ pub fn schema(c: &Connection) -> rusqlite::Result<()> {
         stamp INTEGER NOT NULL, idx INTEGER NOT NULL, metadata TEXT NOT NULL, modified TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS shared_album ON shared_paintings(album_id,style,stamp,series,idx);
         CREATE TABLE IF NOT EXISTS shared_album_matches(store TEXT, source TEXT, album_id TEXT, PRIMARY KEY(store,source));
-        CREATE TEMP VIEW active_paintings AS
-        SELECT album_id,style,file,0 AS stamp,'' AS series,idx FROM atmosphere_variants
+        CREATE TABLE IF NOT EXISTS painting_reviews(file TEXT PRIMARY KEY, review TEXT NOT NULL);
+        CREATE TEMP VIEW gallery_paintings AS
+        SELECT album_id,style,file,0 AS stamp,'' AS series,idx,review FROM atmosphere_variants
+        LEFT JOIN painting_reviews USING(file)
         WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key='shared_atmos.folder')
-        UNION ALL SELECT album_id,'cinematic',file,0,'',idx FROM atmospheres
+        UNION ALL SELECT album_id,'cinematic',file,0,'',idx,NULL FROM atmospheres
         WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key='shared_atmos.folder')
-        UNION ALL SELECT album_id,style,file,stamp,series,idx FROM shared_paintings
-        WHERE EXISTS(SELECT 1 FROM settings WHERE key='shared_atmos.folder');")
+        UNION ALL SELECT album_id,style,file,stamp,series,idx,json_extract(metadata,'$.review') FROM shared_paintings
+        WHERE EXISTS(SELECT 1 FROM settings WHERE key='shared_atmos.folder');
+        CREATE TEMP VIEW active_paintings AS SELECT album_id,style,file,stamp,series,idx
+        FROM gallery_paintings WHERE review IS NULL OR json_extract(review,'$.allowed')=1;")
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -102,6 +106,8 @@ impl Series {
 }
 #[derive(Serialize, Deserialize, PartialEq)]
 pub struct Painting {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<paintings::Review>,
     version: u32,
     id: String,
     album: AlbumKey,
@@ -110,6 +116,10 @@ pub struct Painting {
     pub prompt: Option<String>,
     bytes: u64,
     sha256: String,
+}
+// Older Muso versions must never mistake pending images for approved ones.
+fn metadata_version(review: Option<&paintings::Review>) -> u32 {
+    if review.is_some_and(|r| !r.allowed) { 2 } else { 1 }
 }
 fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
@@ -287,12 +297,15 @@ impl Store {
         position: usize,
         prompt: Option<String>,
         identity: &str,
+        review: Option<paintings::Review>,
     ) -> R<(Painting, Vec<PathBuf>)> {
         self.prepare()?;
         let sha256 = checksum(source)?;
         let id = digest(&serde_json::to_vec(&(&album.id, &series.style, identity, &sha256)).map_err(err)?);
         let meta = Painting {
-            version: 1,
+            // Older clients must not play an image awaiting approval.
+            version: metadata_version(review.as_ref()),
+            review,
             id,
             album: album.clone(),
             series: series.clone(),
@@ -350,7 +363,7 @@ impl Store {
     }
     fn read_metadata(&self, id: &str, path: &Path) -> R<Painting> {
         let p: Painting = json_file(path)?;
-        if p.version != 1
+        if p.version != metadata_version(p.review.as_ref())
             || p.id != id
             || !valid_id(&p.sha256)
             || p.bytes == 0
@@ -382,6 +395,24 @@ impl Store {
         }
         Ok(())
     }
+    pub fn allow(&self, c: &Connection, album: &str, file: &str) -> R<()> {
+        self.prepare()?;
+        let id = owned_id(file.strip_prefix("atmos/").unwrap_or(""), ".jpg").ok_or("Invalid shared image name")?;
+        if self.deleted(&id)? { return Err("This image has already been deleted.".into()); }
+        let mut p = self.read_painting(&id)?;
+        verify_image(&self.image(&p), &p)?;
+        let review = p.review.as_mut().ok_or("This image has no review.")?;
+        if !review.allowed {
+            review.allowed = true;
+            p.version = 1;
+            let mut temp = NamedTempFile::new_in(self.folder.join(METADATA)).map_err(err)?;
+            serde_json::to_writer(&mut temp, &p).map_err(err)?;
+            temp.as_file().sync_all().map_err(err)?;
+            temp.persist(self.side(&id, "json")).map_err(err)?;
+        }
+        self.index_published(c, &p, album)
+    }
+
     pub fn delete(&self, c: &Connection, album: &str, style: &str, file: &str) -> R<()> {
         self.prepare()?;
         let found: bool = c
@@ -664,7 +695,7 @@ pub fn sync(c: &mut Connection) -> R<Status> {
 fn copy_local(c: &Connection, data: &Path, dest: &Store) -> R<()> {
     let catalog = db::albums(c).map_err(err)?;
     let mut collections =
-        c.prepare("SELECT album_id,style FROM active_paintings GROUP BY album_id,style").map_err(err)?;
+        c.prepare("SELECT album_id,style FROM gallery_paintings GROUP BY album_id,style").map_err(err)?;
     let pairs =
         collections.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(err)?;
     for pair in pairs {
@@ -676,7 +707,7 @@ fn copy_local(c: &Connection, data: &Path, dest: &Store) -> R<()> {
             title: String::new(),
             members: Vec::new(),
         });
-        let files = db::atmospheres(c, &id, &style).map_err(err)?;
+        let files = db::gallery_files(c, &id, &style).map_err(err)?;
         let mut series = Series::new(&style);
         series.label = paintings::style_label(&style)
             .map(str::to_owned)
@@ -708,7 +739,8 @@ fn copy_local(c: &Connection, data: &Path, dest: &Store) -> R<()> {
                 .query_row("SELECT prompt FROM painting_prompts WHERE file=?1", [file], |r| r.get(0))
                 .optional()
                 .map_err(err)?;
-            dest.publish(&data.join(file), &key, &series, i, prompt, file)?;
+            let review = paintings::review(c, &id, &style, file)?;
+            dest.publish(&data.join(file), &key, &series, i, prompt, file, review)?;
         }
     }
     Ok(())
@@ -852,6 +884,50 @@ mod tests {
         }
     }
     #[test]
+    fn pending_images_survive_sync_and_only_join_playback_on_approval() {
+        let temp = tempfile::tempdir().unwrap();
+        let (a, b, folder) = (temp.path().join("A"), temp.path().join("B"), temp.path().join("Shared"));
+        let (mut ca, aid) = library(&a, "Music", 1);
+        let (mut cb, bid) = library(&b, "Other", 1);
+        put_local(&ca, &a, &aid);
+        let review = paintings::Review {
+            scene: 1, repaint: false, allowed: false, reason: Some("Too similar".into()), created: 123,
+        };
+        let local = "atmos/first.jpg";
+        ca.execute("INSERT INTO painting_reviews VALUES(?1,?2)", (local, serde_json::to_string(&review).unwrap())).unwrap();
+        let list = paintings::gallery(&ca, &aid).unwrap();
+        assert_eq!(list[0].label, "Ink");
+        assert_eq!(list[0].review.as_ref(), Some(&review));
+        assert!(db::has_atmospheres(&ca, &aid).unwrap());
+        assert!(db::atmospheres(&ca, &aid, "auto").unwrap().is_empty());
+        assert!(paintings::allow(&mut ca, &a, "wrong", "auto", local).is_err());
+        assert!(paintings::allow(&mut ca, &a, &aid, "tape", local).is_err());
+
+        fs::create_dir(&folder).unwrap();
+        select(&mut ca, &a, Some(folder.clone()), true).unwrap();
+        select(&mut cb, &b, Some(folder), false).unwrap();
+        let list = paintings::gallery(&cb, &bid).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].review.as_ref(), Some(&review));
+        assert!(db::atmospheres(&cb, &bid, "auto").unwrap().is_empty());
+        let shared = &list[0].file;
+        paintings::allow(&mut cb, &b, &bid, "auto", shared).unwrap();
+        sync(&mut ca).unwrap();
+        assert_eq!(db::atmospheres(&ca, &aid, "auto").unwrap(), [shared.clone()]);
+        paintings::delete(&mut ca, &a, &aid, "auto", shared).unwrap();
+        sync(&mut cb).unwrap();
+        assert!(paintings::gallery(&cb, &bid).unwrap().is_empty());
+
+        select(&mut ca, &a, None, false).unwrap();
+        assert!(db::atmospheres(&ca, &aid, "auto").unwrap().is_empty());
+        paintings::allow(&mut ca, &a, &aid, "auto", local).unwrap();
+        assert_eq!(db::atmospheres(&ca, &aid, "auto").unwrap(), [local]);
+        paintings::delete(&mut ca, &a, &aid, "auto", local).unwrap();
+        assert!(!db::has_atmospheres(&ca, &aid).unwrap());
+        assert!(!a.join(local).exists());
+    }
+
+    #[test]
     fn version_one_sync_migrates_verified_pairs_and_resumes_after_partial_delivery() {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("data");
@@ -867,6 +943,7 @@ mod tests {
         let mut series = Series::new("auto");
         series.label = "Silber / Tusche".into();
         let p = Painting {
+            review: None,
             version: 1,
             id: digest(b"original painting"),
             album: key,
@@ -963,7 +1040,7 @@ mod tests {
             let mut series = Series::new("auto");
             series.label = "Charcoal".into();
             let (p, _) = store
-                .publish(&a.join("atmos/first.jpg"), &key, &series, 0, Some("Another view".into()), &series.id)
+                .publish(&a.join("atmos/first.jpg"), &key, &series, 0, Some("Another view".into()), &series.id, None)
                 .unwrap();
             store.index_published(c, &p, album).unwrap();
         }

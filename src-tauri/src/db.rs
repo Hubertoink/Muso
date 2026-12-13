@@ -232,7 +232,14 @@ pub fn set_setting(c: &Connection, key: &str, value: &str) -> rusqlite::Result<(
 }
 
 pub fn has_atmospheres(c: &Connection, album_id: &str) -> rusqlite::Result<bool> {
-    c.query_row("SELECT EXISTS(SELECT 1 FROM active_paintings WHERE album_id=?1)", [album_id], |r| r.get(0))
+    // A series awaiting approval must not trigger another paid run on playback.
+    c.query_row("SELECT EXISTS(SELECT 1 FROM gallery_paintings WHERE album_id=?1)", [album_id], |r| r.get(0))
+}
+
+pub fn gallery_files(c: &Connection, album_id: &str, style: &str) -> rusqlite::Result<Vec<String>> {
+    let mut st = c.prepare("SELECT file FROM gallery_paintings WHERE album_id=?1 AND style=?2 ORDER BY stamp,series,idx,file")?;
+    let rows = st.query_map([album_id, style], |r| r.get(0))?;
+    rows.collect()
 }
 
 pub fn atmospheres(c: &Connection, album_id: &str, style: &str) -> rusqlite::Result<Vec<String>> {

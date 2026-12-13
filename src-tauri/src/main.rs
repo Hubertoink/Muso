@@ -454,6 +454,17 @@ fn get_atmospheres(state: State<'_, AppState>, album_id: String, style: Option<S
 }
 
 #[tauri::command]
+fn generated_images(state: State<'_, AppState>, album_id: String) -> R<Vec<paintings::GalleryItem>> {
+    paintings::gallery(&*state.db.lock().map_err(err)?, &album_id)
+}
+
+#[tauri::command]
+fn allow_atmosphere(state: State<'_, AppState>, album_id: String, style: String, file: String) -> R<()> {
+    let mut conn = state.db.lock().map_err(err)?;
+    paintings::allow(&mut conn, &state.data_dir, &album_id, &style, &file)
+}
+
+#[tauri::command]
 fn painting_credit(state: State<'_, AppState>, album_id: String, style: String, file: String) -> R<Option<paintings::Credit>> {
     paintings::credit(&*state.db.lock().map_err(err)?, &album_id, &style, &file).map_err(err)
 }
@@ -479,7 +490,7 @@ async fn open_image_folder(state: State<'_, AppState>, album_id: String) -> R<()
     {
         let selected = {
             let conn = state.db.lock().map_err(err)?;
-            let mut query = conn.prepare("SELECT file FROM active_paintings WHERE album_id=?1").map_err(err)?;
+            let mut query = conn.prepare("SELECT file FROM gallery_paintings WHERE album_id=?1").map_err(err)?;
             let files = query.query_map([album_id], |r| r.get::<_, String>(0)).map_err(err)?;
             let image = files.filter_map(Result::ok)
                 .filter_map(|f| match &store {
@@ -562,34 +573,42 @@ async fn generate_atmospheres(app: AppHandle, state: State<'_, AppState>, album_
         let _ = app.emit("atmos-progress", ai::AtmosProgress { album_id: album_id.clone(), step: 0, total: count + 1, message: message.into() });
     }).await?;
     let mut series = shared_atmos::Series::new(style);
-    ai::generate(&key, &album, &tracks, &state.data_dir, &context, references, direction, count, allow_repaint.unwrap_or(false), persona, image_settings.unwrap_or_default(), |step, message| {
+    let mut allowed = 0usize;
+    let generated = ai::generate(&key, &album, &tracks, &state.data_dir, &context, references, direction, count, allow_repaint.unwrap_or(false), persona, image_settings.unwrap_or_default(), |step, message| {
         let _ = app.emit("atmos-progress", ai::AtmosProgress { album_id: album_id.clone(), step, total: count+1, message: message.into() });
-    }, |files, name, technique, prompt| {
+    }, |files, name, technique, prompt, review| {
         let mut conn = state.db.lock().map_err(err)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
         if shared_atmos::Store::active(&tx).map_err(err)? != store {
             return Err("The Atmosphere storage folder changed.".into());
         }
         let file = files.last().ok_or("Missing generated atmosphere")?;
-        let saved = if let (Some(store), Some(album)) = (&store, &shared_key) {
+        if let (Some(store), Some(album)) = (&store, &shared_key) {
             if only_if_empty && files.len() == 1 && db::has_atmospheres(&tx, &album_id).map_err(err)? {
                 return Err("This album already has saved atmospheres.".into());
             }
             series.label = name.into();
             series.technique = Some(technique.into());
-            let (p, _) = store.publish(&state.data_dir.join(file), album, &series, files.len()-1, Some(prompt.into()), file)?;
+            let (p, _) = store.publish(&state.data_dir.join(file), album, &series, files.len()-1, Some(prompt.into()), file, Some(review.clone()))?;
             store.index_published(&tx, &p, &album_id)?;
-            db::atmospheres(&tx, &album_id, style).map_err(err)?
         } else {
-            paintings::append_generated(&tx, &album_id, style, files, name, technique, prompt, only_if_empty)?
-        };
+            paintings::append_generated(&tx, &album_id, style, files, name, technique, prompt, only_if_empty)?;
+            tx.execute("INSERT INTO painting_reviews(file,review) VALUES(?1,?2)",
+                (file, serde_json::to_string(review).map_err(err)?)).map_err(err)?;
+        }
+        let saved = db::atmospheres(&tx, &album_id, style).map_err(err)?;
         tx.commit().map_err(err)?;
         if store.is_some() { let _ = std::fs::remove_file(state.data_dir.join(file)); }
+        allowed += usize::from(review.allowed);
         let _ = app.emit("atmos-image-ready", serde_json::json!({
-            "albumId": album_id, "style": style, "files": saved, "firstInSeries": files.len() == 1
+            "albumId": album_id, "style": style, "files": saved, "firstInSeries": files.len() == 1,
+            "pending": !review.allowed
         }));
         Ok(())
     }).await?;
+    let _ = app.emit("atmos-generation-finished", serde_json::json!({
+        "albumId": album_id, "title": album.title, "generated": generated.len(), "allowed": allowed
+    }));
     db::atmospheres(&*state.db.lock().map_err(err)?, &album_id, style).map_err(err)
 }
 
@@ -778,6 +797,8 @@ fn main() {
             get_setting,
             set_setting,
             get_atmospheres,
+            generated_images,
+            allow_atmosphere,
             shared_atmos::atmosphere_storage,
             painting_credit,
             delete_atmosphere,

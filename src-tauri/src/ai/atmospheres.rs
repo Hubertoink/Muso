@@ -689,7 +689,7 @@ pub async fn generate(
     persona: PersonaChoice,
     images: ImageSettings,
     progress: impl Fn(usize, &str),
-    publish: impl FnMut(&[String], &str, &str, &str) -> Result<(), String>,
+    publish: impl FnMut(&[String], &str, &str, &str, &crate::paintings::Review) -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
     let client =
         reqwest::Client::builder().timeout(Duration::from_secs(300)).build().map_err(|e| e.to_string())?;
@@ -798,7 +798,7 @@ async fn generate_set(
     allow_repaint: bool,
     persona: PersonaChoice,
     progress: impl Fn(usize, &str),
-    mut publish: impl FnMut(&[String], &str, &str, &str) -> Result<(), String>,
+    mut publish: impl FnMut(&[String], &str, &str, &str, &crate::paintings::Review) -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
     let names = prompt_names(evidence);
     let (plan, look) = prepare_series(api, evidence, refs, style, count, persona, &names, &progress).await?;
@@ -813,57 +813,71 @@ async fn generate_set(
 
     let mut files = Vec::new();
     let mut previous = Vec::new();
-    let mut rejected = Vec::new();
     let mut series: Vec<_> = plan.scenes.iter().map(|s| s.visual_prompt.clone()).collect();
     for (i, scene) in plan.scenes.iter().enumerate() {
-        progress(i + 1, "Painting");
-        let mut prompt = render_prompt(&series, i, scene, &look);
-        let mut img = api.paint(&prompt, "medium", &look).await?;
-        progress(i + 1, "Checking the painting against the music");
-        let mut review = review_image(api, refs.cover.as_ref(), &img, scene, &look, evidence, &series[i], &previous).await?;
-        #[cfg(test)]
-        live_tmp::save_trial_scene(data_dir, i + 1, &img, &review, &prompt)?;
-        #[cfg(test)]
-        eprintln!("LIVE-REVIEW {} dup={} grounded={} mood={} craft={} :: {}", i + 1, review.near_duplicate, review.grounded, review.mood_matches, review.craft_ok, review.reason);
-        if allow_repaint && !review.passes(has_cover) {
-            let replacement = review.replacement.trim();
-            let description = if !replacement.is_empty() && prompt_issues(replacement, &names).is_empty() {
-                replacement
-            } else {
-                &scene.visual_prompt
+        let mut versions: Vec<(DynamicImage, String, Option<ImageReview>)> = Vec::new();
+        let mut failure = None;
+        for repaint in [false, true] {
+            let quality = if repaint { "high" } else { "medium" };
+            progress(i + 1, if repaint { "Repainting with more care" } else { "Painting" });
+            let prompt = render_prompt(&series, i, scene, &look);
+            let image = match api.paint(&prompt, quality, &look).await {
+                Ok(image) => image,
+                Err(error) => { failure = Some(error); break; }
             };
-            progress(i + 1, "Repainting with more care");
-            let original = std::mem::replace(&mut series[i], description.to_owned());
-            let retry_prompt = render_prompt(&series, i, scene, &look);
-            let retry = api.paint(&retry_prompt, "high", &look).await?;
-            let retry_review = review_image(api, refs.cover.as_ref(), &retry, scene, &look, evidence, &series[i], &previous).await?;
+            progress(i + 1, "Checking the painting against the music");
+            let review = match review_image(api, refs.cover.as_ref(), &image, scene, &look, evidence, &series[i], &previous).await {
+                Ok(review) => review,
+                Err(error) => {
+                    // Preserve a paid render even if the review service failed.
+                    versions.push((image, prompt, None));
+                    failure = Some(error);
+                    break;
+                }
+            };
             #[cfg(test)]
-            eprintln!("LIVE-RETRY {} dup={} grounded={} mood={} craft={} :: {}", i + 1, retry_review.near_duplicate, retry_review.grounded, retry_review.mood_matches, retry_review.craft_ok, retry_review.reason);
-            if retry_review.score(has_cover) > review.score(has_cover) {
-                (prompt, img, review) = (retry_prompt, retry, retry_review);
-            } else {
-                series[i] = original;
+            if !repaint { live_tmp::save_trial_scene(data_dir, i + 1, &image, &review, &prompt)?; }
+            let retry = !repaint && allow_repaint && !review.passes(has_cover);
+            if retry {
+                let replacement = review.replacement.trim();
+                if !replacement.is_empty() && prompt_issues(replacement, &names).is_empty() {
+                    series[i] = replacement.to_owned();
+                }
+            }
+            versions.push((image, prompt, Some(review)));
+            if !retry { break; }
+        }
+
+        // Retain every version. Only the better qualifying one joins playback automatically.
+        let score = |index: usize| versions.get(index).and_then(|v| v.2.as_ref())
+            .map_or(0, |review| review.score(has_cover));
+        let best = usize::from(score(1) > score(0));
+        if best == 0 { series[i] = scene.visual_prompt.clone(); }
+        for (index, (img, prompt, verdict)) in versions.into_iter().enumerate() {
+            let allowed = index == best && verdict.as_ref().is_some_and(|r| r.score(has_cover) > 0);
+            let reason = match verdict {
+                Some(r) if allowed => { previous.push(r.new_subject); None }
+                Some(r) if r.score(has_cover) > 0 => Some("Another version of this scene was selected for playback.".into()),
+                Some(r) if !r.reason.trim().is_empty() => Some(r.reason),
+                Some(_) => Some("The image did not pass the visual review.".into()),
+                None => Some("The automatic review could not finish. Check this image before allowing it.".into()),
+            };
+            let review = crate::paintings::Review {
+                scene: i + 1, repaint: index > 0, allowed, reason, created: (stamp / 1_000_000) as i64,
+            };
+            let name = crate::paintings::filename(album_title, style_name, files.len() + 1, stamp);
+            let tmp = tempfile::NamedTempFile::new_in(&dir).map_err(crate::err)?;
+            crate::scanner::save_jpeg(&img, img.width().max(img.height()), tmp.path())
+                .map_err(|e| format!("Could not save the generated image: {e}"))?;
+            let path = dir.join(&name);
+            tmp.persist_noclobber(&path).map_err(crate::err)?;
+            files.push(format!("atmos/{name}"));
+            if let Err(e) = publish(&files, style_name, plan.technique.trim(), &prompt, &review) {
+                let _ = std::fs::remove_file(path);
+                return Err(e);
             }
         }
-        if review.score(has_cover) == 0 {
-            rejected.push(format!("Scene {}: {}", i + 1, review.reason));
-            continue;
-        }
-        previous.push(review.new_subject);
-        let name = crate::paintings::filename(album_title, style_name, files.len() + 1, stamp);
-        let tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
-        crate::scanner::save_jpeg(&img, img.width().max(img.height()), tmp.path())
-            .map_err(|e| format!("Could not save the generated image: {e}"))?;
-        let path = dir.join(&name);
-        tmp.persist_noclobber(&path).map_err(|e| e.to_string())?;
-        files.push(format!("atmos/{name}"));
-        if let Err(e) = publish(&files, style_name, plan.technique.trim(), &prompt) {
-            let _ = std::fs::remove_file(path);
-            return Err(e);
-        }
-    }
-    if files.is_empty() {
-        return Err(format!("No painting passed the visual review. {}", rejected.join(" ")));
+        if let Some(error) = failure { return Err(error); }
     }
     Ok(files)
 }

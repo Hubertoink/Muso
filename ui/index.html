@@ -403,6 +403,35 @@
       <button type="button" class="pill" id="copyPrompt">Copy prompt</button>
     </footer>
   </dialog>
+  <dialog id="generatedGallery" class="library-dialog from-player" aria-labelledby="galleryTitle" aria-describedby="galleryAlbum">
+    <header>
+      <div><h2 id="galleryTitle">Generated images</h2><p id="galleryAlbum"></p></div>
+      <span id="galleryCount"></span>
+      <button id="galleryClose" class="x-button" aria-label="Close gallery" autofocus></button>
+    </header>
+    <p id="galleryMessage" role="status"></p>
+    <div id="galleryBody" hidden>
+      <div id="galleryStage">
+        <button id="galleryPhoto" aria-label="Enlarge image" aria-pressed="false"></button>
+        <button class="gallery-arrow" id="galleryPrev" aria-label="Previous image"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+        <button class="gallery-arrow" id="galleryNext" aria-label="Next image"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+      </div>
+      <div id="galleryInfo">
+        <div aria-live="polite" aria-atomic="true">
+          <div class="gallery-byline"><strong id="galleryStyle"></strong><span id="galleryScene"></span></div>
+          <span id="galleryState"></span>
+        </div>
+        <div id="galleryActions">
+          <button id="galleryDelete" aria-haspopup="dialog" aria-controls="deleteAtmosDialog">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7"/></svg>Delete
+          </button>
+          <button id="galleryAllow" class="pill strong">Allow in player</button>
+        </div>
+      </div>
+      <p id="galleryReason" tabindex="0"></p>
+      <div id="galleryStrip" role="group" aria-label="Generated image thumbnails"></div>
+    </div>
+  </dialog>
   <dialog id="deleteAtmosDialog" class="modal-card library-dialog" aria-labelledby="deleteAtmosTitle">
     <form method="dialog" class="modal-scroll">
       <h2 id="deleteAtmosTitle">Delete this atmosphere?</h2>
@@ -575,7 +604,7 @@
           </select></label>
           <p class="muted" id="imageResolutionHelp">4K generates 3840 × 2160 images and costs more per image.</p>
           <label class="pref-row"><span>Allow one automatic repaint per scene</span><input id="repaintToggle" type="checkbox" role="switch" aria-describedby="repaintHelp" /></label>
-          <p class="muted" id="repaintHelp">Every image is reviewed. A repaint adds one paid high-quality generation and another review. Scenes that fail the publication criteria are skipped.</p>
+          <p class="muted" id="repaintHelp">A repaint adds one paid high-quality generation and another review. Muso keeps both versions. Open Generated images in the player to review, allow or delete them.</p>
           <details class="pref-details"><summary>How images are generated</summary><p class="muted">The planner studies the artwork and album details, then designs original scenes. Without artwork, album evidence leads. Each painting is checked for its musical connection, style, resemblance to the cover and repetition within the series. Moving the slider affects future generations and never starts a request.</p></details>
           <div class="pref-actions"><button id="aiGenerateBtn">Generate for the focused album</button></div>
         </section>
@@ -656,6 +685,7 @@
       <div class="style-field"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg><span id="albumPersonaLabel">Artist persona</span><button type="button" id="albumPersona" class="style-trigger" aria-haspopup="dialog" aria-controls="personaPicker" aria-labelledby="albumPersonaLabel albumPersona"></button></div>
       <div class="style-field"><svg aria-hidden="true"><use href="icons/lucide.svg#tag"/></svg><span id="albumGenreLabel">Genre</span><button id="albumGenre" class="style-trigger" type="button" aria-haspopup="dialog" aria-controls="genrePicker" aria-labelledby="albumGenreLabel albumGenre"></button></div>
       <button id="genBtn"><svg aria-hidden="true"><use href="icons/lucide.svg#sparkles"/></svg><span id="genLabel">Generate Visual Atmospheres</span></button>
+      <button id="openGallery" aria-haspopup="dialog" aria-controls="generatedGallery"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="6" y="3" width="15" height="14" rx="2"/><circle cx="11" cy="8" r="1.3"/><path d="m7 16 6-5 3 2 5-4M3 7v12a2 2 0 0 0 2 2h12"/></svg>Generated images…<span id="galleryBadge" hidden></span></button>
       <button id="deleteAtmosBtn" class="hidden" aria-haspopup="dialog" aria-controls="deleteAtmosDialog"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 7h14m-9 0V4h4v3M7 7l1 13h8l1-13"/></svg>Delete this atmosphere…</button>
       <button id="openImageFolder"><svg aria-hidden="true"><use href="icons/lucide.svg#folder-open"/></svg>Open image folder</button>
     </div>
@@ -714,6 +744,8 @@
   <script src="genre-picker.js"></script>
   <script src="library-saver.js"></script>
   <script src="pointer-hover.js"></script>
+  <script src="back-navigation.js"></script>
+  <script src="generated-gallery.js"></script>
   <script src="main.js"></script>
 </body>
 </html>

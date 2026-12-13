@@ -60,6 +60,7 @@ beforeEach(async () => {
           return;
         }
         if (command === 'get_folders') { await window.folderGate; return ['test']; }
+        if (command === 'set_presenter') { window.requestedDisplay = args.display; return; }
         if (command === 'get_albums') return structuredClone(window.testAlbums ?? albums);
         if (command === 'upgrade_cover') {
           window.coverRequest = args;
@@ -119,9 +120,16 @@ beforeEach(async () => {
         }
         if (command === 'image_inventory') return {folders:[],total:0,pending:0,unreadable:0};
         if (command === 'get_atmospheres') return window.testSeries?.[args.style] ?? window.testPaintings ?? [];
+        if (command === 'generated_images') return structuredClone(window.generatedItems || []);
+        if (command === 'allow_atmosphere') {
+          window.generatedItems.find(item => item.file === args.file).review.allowed = true;
+          (window.testSeries[args.style] ??= []).push(args.file);
+          return;
+        }
         if (command === 'delete_atmosphere') {
           (window.deletedImages ??= []).push(args);
-          window.testSeries[args.style] = window.testSeries[args.style].filter(file => file !== args.file);
+          if (window.testSeries?.[args.style]) window.testSeries[args.style] = window.testSeries[args.style].filter(file => file !== args.file);
+          if (window.generatedItems) window.generatedItems = window.generatedItems.filter(item => item.file !== args.file);
           return;
         }
         if (command === 'painting_credit') return window.testCredits?.[args.file] ?? null;
@@ -141,6 +149,84 @@ beforeEach(async () => {
   now = Date.now() / 1000;
 });
 afterEach(() => page?.context().close());
+
+// Exercise the real pointer, mouse, auxclick and browser history sequence.
+async function mouseBack() {
+  for (const [type, buttons] of [['mousePressed', 8], ['mouseReleased', 0]]) {
+    await input.send('Input.dispatchMouseEvent', {type, button:'back', buttons, x:30, y:390, clickCount:1});
+  }
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+}
+
+test('mouse back dismisses one player layer at a time and keeps playback running', async () => {
+  await down(); await up();
+  await page.locator('#alTrack button').waitFor();
+  const playback = await page.evaluate(() => state.playing.playbackId);
+  await page.locator('#volumeToggle').click();
+  await page.locator('#playerVolume.open').waitFor();
+  await mouseBack();
+  assert.equal(await page.locator('#volumeToggle').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.evaluate(() => state.view), 'album');
+  await page.locator('#albumMenuBtn').click();
+  await page.locator('#albumGenre').click();
+  await page.locator('#newAlbumGenre').click();
+  await page.locator('#albumGenreInput').fill('Unsaved');
+  await mouseBack();
+  await page.locator('#newGenreDialog').waitFor({state:'hidden'});
+  assert.equal(await page.locator('#genrePicker').isVisible(), true);
+  assert.equal(await page.evaluate(() => window.genreAssignments), undefined);
+  await mouseBack();
+  await page.locator('#genrePicker').waitFor({state:'hidden'});
+  assert.equal(await page.locator('#albumMenu').isVisible(), true);
+  await mouseBack();
+  assert.equal(await page.locator('#albumMenu').isVisible(), false);
+  assert.equal(await page.evaluate(() => state.view), 'album');
+  await mouseBack();
+  await page.locator('#album').waitFor({state:'hidden'});
+  await mouseBack();
+  assert.deepEqual(await page.evaluate(() => [state.view, focused().title, state.playing.playbackId, !!state.playing.paused]),
+    ['library', 'Record 20', playback, false]);
+});
+
+test('browser back commands dismiss search and preferences even when an input has focus', async () => {
+  await page.keyboard.type('Record');
+  await page.locator('#searchInput').press('Backspace');
+  assert.equal(await page.locator('#searchInput').inputValue(), 'Recor');
+  await page.keyboard.press('Alt+ArrowLeft');
+  assert.equal(await page.locator('#search').isVisible(), false);
+  await page.locator('#menuBtn').click();
+  await page.locator('[data-action=ai]').click();
+  await page.locator('#keyInput2').focus();
+  await page.locator('#keyInput2').dispatchEvent('keydown', {key:'BrowserBack', bubbles:true, cancelable:true});
+  await page.locator('#ai').waitFor({state:'hidden'});
+  await page.locator('#menuBtn').click();
+  await page.locator('[data-action=eq]').click();
+  await page.locator('#eq').waitFor();
+  const length = await page.evaluate(() => history.length);
+  await page.goBack();
+  await page.locator('#eq').waitFor({state:'hidden'});
+  assert.equal(await page.locator('#menu').isVisible(), true);
+  await page.goBack();
+  await page.locator('#menu').waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(() => history.length), length);
+});
+
+test('mouse back restores the previous crate and library selection after NEU', async () => {
+  await page.evaluate(async () => {
+    fillCrate(3);
+    dateAlbum(2, Date.now()/1000);
+    await loadAlbums();
+    await albumCrates.load();
+  });
+  await page.locator('#cratePeek').click();
+  await page.getByRole('button', {name:'Records, 3 records'}).click();
+  await page.locator('#newAlbums').click();
+  assert.equal(await page.evaluate(() => focused().title), 'Record 2');
+  await mouseBack();
+  assert.deepEqual(await page.evaluate(() => [state.albums.length, focused().title]), [3, 'Record 0']);
+  await mouseBack();
+  assert.deepEqual(await page.evaluate(() => [state.albums.length, focused().title]), [80, 'Record 20']);
+});
 
 // Send touch through the browser's input pipeline with a repeatable finger speed.
 async function touch(type, x, elapsed = 16, y = 350) {
@@ -787,7 +873,9 @@ test('cover research and using its match each require confirmation in the player
   const review = page.getByRole('dialog', {name: 'Use this release?'});
   await start();
   assert.match(await ask.innerText(), /one paid web search/);
-  await ask.getByRole('button', {name: 'Cancel'}).click();
+  await mouseBack();
+  await ask.waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(() => state.view), 'album');
   assert.deepEqual(await page.evaluate(() => window.coverSteps.map(s => s.type)), ['lookup']);
   await start();
   await ask.getByRole('button', {name: 'Search with AI'}).click();
@@ -2359,6 +2447,63 @@ for (const preference of ['opposite', 'follow']) {
   });
 }
 
+test('generated gallery keeps pending images separate and allows or deletes the selected version', async () => {
+  await page.route('**/atmos/**', route => route.fulfill({contentType:'image/svg+xml',
+    body:'<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90"/></svg>'}));
+  await page.evaluate(() => {
+    window.testSeries = {auto:['atmos/ok.jpg']};
+    window.generatedItems = [
+      {file:'atmos/ok.jpg', style:'auto', label:'Ink'},
+      {file:'atmos/original.jpg', style:'auto', label:'Ink', review:{scene:1, allowed:false, reason:'Too similar.'}},
+      {file:'atmos/other.jpg', style:'tape', label:'Tape', review:{scene:2, repaint:true, allowed:false, reason:'Wrong medium.'}},
+    ];
+  });
+  await down(); await up();
+  await page.evaluate(() => emitPlayback('atmos-generation-finished',{title:'Narkopop', generated:3, allowed:1}));
+  assert.equal(await page.locator('#toast').textContent(), 'Narkopop · 3 generated · 1 approved · 2 to review');
+  await page.locator('#albumMenuBtn').click();
+  await page.locator('#galleryBadge').waitFor();
+  assert.equal(await page.locator('#galleryBadge').textContent(), '2 to review');
+  await page.locator('#openGallery').click();
+  const gallery = page.locator('#generatedGallery'), confirm = page.locator('#deleteAtmosDialog');
+  await gallery.locator('#galleryPhoto img').waitFor();
+  assert.equal(await gallery.locator('#galleryStrip .pending').count(), 2);
+  assert.equal(await gallery.locator('#galleryReason').textContent(), 'Too similar.');
+  await gallery.locator('#galleryPhoto').click();
+  assert.ok(await gallery.locator('#galleryInfo').isHidden());
+  await mouseBack();
+  await gallery.locator('#galleryAllow').click();
+  await page.waitForFunction(() => playlist?.files.includes('atmos/original.jpg'));
+  assert.equal(await gallery.locator('#galleryState').textContent(), 'Allowed by you');
+  assert.ok(await gallery.locator('#galleryAllow').isHidden());
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await gallery.locator('#galleryScene').textContent(), 'Scene 2 · Repaint');
+  await page.setViewportSize({width:390,height:700});
+  assert.ok(await gallery.evaluate(el => el.scrollWidth <= el.clientWidth));
+  const box = await gallery.locator('#galleryPhoto').boundingBox();
+  const y = Math.round(box.y + box.height / 2);
+  await touch('touchStart', 260, 16, y);
+  await move(200, 30, y); await move(130, 30, y); await up();
+  assert.equal(await gallery.locator('#galleryPhoto').getAttribute('data-file'), 'atmos/ok.jpg');
+  await gallery.locator('#galleryStrip button').last().click();
+  assert.equal(await gallery.locator('#galleryReason').textContent(), 'Wrong medium.');
+  await gallery.locator('#galleryDelete').click();
+  await mouseBack();
+  await confirm.waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(() => window.deletedImages?.length ?? 0), 0);
+  for (const file of ['other','original','ok']) {
+    await gallery.locator('#galleryDelete').click();
+    assert.ok((await confirm.locator('img').getAttribute('src')).endsWith(file + '.jpg'));
+    await confirm.getByRole('button', {name:'Delete image'}).click();
+    await page.waitForFunction(file => window.deletedImages?.at(-1)?.file === 'atmos/' + file + '.jpg', file);
+  }
+  assert.equal(await gallery.locator('#galleryMessage').textContent(), 'No generated images for this album yet.');
+  assert.deepEqual(await page.evaluate(() => window.deletedImages.map(i => i.style)), ['tape','auto','auto']);
+  await mouseBack();
+  await gallery.waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(() => state.view), 'album');
+});
+
 test('delete in the player targets the confirmed painting across slides and protects personal images', async () => {
   await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', {value:'Windows'}));
   await page.route('http://muso.localhost/**', route => route.fulfill({contentType:'image/svg+xml',
@@ -2731,6 +2876,10 @@ test('audio output lists rooms and groups, applies grouping explicitly and route
   const ui = page.getByRole('dialog',{name:'Audio output'});
   assert.equal(await ui.getByRole('button',{name:/This computer/}).getAttribute('aria-pressed'),'true');
   await ui.getByRole('button',{name:'Create group'}).tap();
+  await mouseBack();
+  assert.equal(await ui.isVisible(), true);
+  assert.equal(await page.locator('#groupEditor').isHidden(), true);
+  await ui.getByRole('button',{name:'Create group'}).tap();
   await page.getByLabel('Main room').selectOption('34');
   await page.getByRole('checkbox',{name:'Kitchen'}).check();
   assert.deepEqual(await page.evaluate(()=>window.heosWrites),[]);
@@ -3096,6 +3245,8 @@ test('TV follows the playing track while the controller stays in the library', a
   assert.equal(await page.evaluate(() => state.view), 'library');
   await page.clock.fastForward(60000);
   await saver.waitFor();
+  await tv.keyboard.press('Alt+ArrowLeft');
+  await page.waitForFunction(() => window.requestedDisplay === null);
   await page.evaluate(() => window.emitPlayback('presenter-closed'));
   await saver.waitFor({state:'hidden'});
   await page.clock.fastForward(61000);

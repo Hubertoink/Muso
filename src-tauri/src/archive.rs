@@ -58,6 +58,8 @@ struct Entry {
     paintings: BTreeMap<String, Vec<usize>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     prompts: BTreeMap<usize, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    reviews: BTreeMap<usize, paintings::Review>,
     auto_style: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     auto_series: BTreeMap<usize, SeriesStyle>,
@@ -128,18 +130,19 @@ pub fn export(c: &mut Connection, dir: &Path, dest: &Path) -> R<Summary> {
     let mut choices = tx.prepare("SELECT genre, source FROM album_genre WHERE album_id=?1").map_err(err)?;
     let store = Store::active(&tx).map_err(err)?;
     if let Some(s) = &store { s.check()?; }
-    let mut saved_styles = tx.prepare("SELECT DISTINCT style FROM active_paintings WHERE album_id=?1").map_err(err)?;
+    let mut saved_styles = tx.prepare("SELECT DISTINCT style FROM gallery_paintings WHERE album_id=?1").map_err(err)?;
     for record in db::albums(&tx).map_err(err)? {
         let a = record.album;
         let note = db::note(&tx, &a.id).map_err(err)?;
         let research = db::research(&tx, &a.id).map_err(err)?;
         let mut paintings = BTreeMap::new();
         let mut prompts = BTreeMap::new();
+        let mut reviews = BTreeMap::new();
         let mut auto_series = BTreeMap::new();
         let styles = saved_styles.query_map([&a.id], |row| row.get::<_, String>(0)).map_err(err)?;
         for style in styles {
             let style = style.map_err(err)?;
-            let files = db::atmospheres(&tx, &a.id, &style).map_err(err)?;
+            let files = db::gallery_files(&tx, &a.id, &style).map_err(err)?;
             if files.is_empty() {
                 continue;
             }
@@ -147,6 +150,11 @@ pub fn export(c: &mut Connection, dir: &Path, dest: &Path) -> R<Summary> {
             let mut previous_series = String::new();
             for file in files {
                 let index = add_image(&mut zip, dir, store.as_ref(), &file, &mut summary)?;
+                if let Some(review) = paintings::review(&tx, &a.id, &style, &file)? {
+                    // Legacy readers would play pending images without asking.
+                    if !review.allowed { manifest.version = 2; }
+                    reviews.insert(index, review);
+                }
                 if let Some(p) = shared_atmos::lookup(&tx, &file).map_err(err)? {
                     if style == "auto" && previous_series != p.series.id {
                         previous_series = p.series.id;
@@ -214,6 +222,7 @@ pub fn export(c: &mut Connection, dir: &Path, dest: &Path) -> R<Summary> {
             cover_source,
             paintings,
             prompts,
+            reviews,
             auto_style,
             auto_series,
             auto_technique,
@@ -334,6 +343,24 @@ mod tests {
         );
         let s = import(&mut other, &destination, &path).unwrap();
         assert_eq!((s.notes, s.images), (0, 0));
+
+        let review = paintings::Review {
+            scene: 2, repaint: true, allowed: false, reason: Some("Too similar".into()), created: 10,
+        };
+        c.execute("INSERT INTO painting_reviews VALUES('atmos/oil.jpg',?1)",
+            [serde_json::to_string(&review).unwrap()]).unwrap();
+        let path = folder.path().join("pending.zip");
+        assert_eq!(export(&mut c, &source, &path).unwrap().images, 4);
+        let (mut restored, album) = catalog("Restored");
+        let dir = folder.path().join("restored");
+        import(&mut restored, &dir, &path).unwrap();
+        assert_eq!(db::atmospheres(&restored, &album, "auto").unwrap().len(), 1);
+        let saved = db::gallery_files(&restored, &album, "auto").unwrap();
+        assert_eq!(paintings::review(&restored, &album, "auto", &saved[1]).unwrap(), Some(review));
+        paintings::delete(&mut restored, &dir, &album, "auto", &saved[0]).unwrap();
+        assert!(db::atmospheres(&restored, &album, "auto").unwrap().is_empty());
+        paintings::delete(&mut restored, &dir, &album, "auto", &saved[1]).unwrap();
+        assert!(db::gallery_files(&restored, &album, "auto").unwrap().is_empty());
     }
 }
 
@@ -383,7 +410,7 @@ pub fn import(c: &mut Connection, dir: &Path, src: &Path) -> R<Summary> {
     let manifest: Manifest =
         serde_json::from_slice(&read_entry(&mut zip, "muso.json", 128 * 1024 * 1024)?)
             .map_err(err)?;
-    if manifest.version != 1 {
+    if !matches!(manifest.version, 1 | 2) {
         return Err("Unsupported Muso archive version".into());
     }
     let tx = c
@@ -443,7 +470,7 @@ pub fn import(c: &mut Connection, dir: &Path, src: &Path) -> R<Summary> {
             if paintings::style_label(&style).is_none() && style != "auto" {
                 return Err("Unknown painting style".into());
             }
-            if !db::atmospheres(&tx, id, &style).map_err(err)?.is_empty() {
+            if !db::gallery_files(&tx, id, &style).map_err(err)?.is_empty() {
                 continue;
             }
             let label = paintings::style_label(&style)
@@ -470,13 +497,18 @@ pub fn import(c: &mut Connection, dir: &Path, src: &Path) -> R<Summary> {
                     }
                     let mut temp = NamedTempFile::new().map_err(err)?;
                     temp.write_all(&bytes).map_err(err)?;
-                    pending_shared.push((temp, AlbumKey::from(*record), shared_series.clone(), n, e.prompts.get(&index).cloned()));
+                    pending_shared.push((temp, AlbumKey::from(*record), shared_series.clone(), n,
+                        e.prompts.get(&index).cloned(), e.reviews.get(&index).cloned()));
                     summary.images += 1;
                     continue;
                 }
                 let name = paintings::filename(&a.title, series_label, n + 1, serial);
                 new_files.write(&dir.join("atmos"), &name, &bytes)?;
                 let file = format!("atmos/{name}");
+                if let Some(review) = e.reviews.get(&index) {
+                    tx.execute("INSERT INTO painting_reviews(file,review) VALUES(?1,?2)",
+                        (&file, serde_json::to_string(review).map_err(err)?)).map_err(err)?;
+                }
                 if style == "auto" && (n == 0 || marker.is_some()) {
                     let technique = marker.map_or(e.auto_technique.as_deref(), |m| m.technique.as_deref());
                     crate::style_history::record(&tx, &file, series_label, technique, true).map_err(err)?;
@@ -542,8 +574,8 @@ pub fn import(c: &mut Connection, dir: &Path, src: &Path) -> R<Summary> {
         summary.albums += 1;
     }
     if let Some(store) = &store {
-        for (temp, album, series, n, prompt) in pending_shared {
-            let (p, created) = store.publish(temp.path(), &album, &series, n, prompt, &format!("archive-{n}"))?;
+        for (temp, album, series, n, prompt, review) in pending_shared {
+            let (p, created) = store.publish(temp.path(), &album, &series, n, prompt, &format!("archive-{n}"), review)?;
             new_files.0.extend(created);
             store.index_published(&tx, &p, &album.id)?;
         }

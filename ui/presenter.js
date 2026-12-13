@@ -68,5 +68,6 @@ channel.onmessage = ({data}) => {
   if (url !== desired) display(url);
   else if (changed || pausedChanged || filesChanged) schedule();
 };
+bindBackNavigation(() => channel.postMessage('close'));
 addEventListener('keydown', e => { if (e.key === 'Escape') channel.postMessage('close'); });
 channel.postMessage('ready');

@@ -2,6 +2,68 @@ use percent_encoding::percent_decode_str;
 use std::borrow::Cow;
 use rusqlite::{Connection, OptionalExtension};
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Review {
+    pub scene: usize,
+    pub repaint: bool,
+    pub allowed: bool,
+    pub reason: Option<String>,
+    pub created: i64,
+}
+
+#[derive(serde::Serialize)]
+pub struct GalleryItem {
+    pub file: String,
+    pub style: String,
+    pub label: String,
+    pub review: Option<Review>,
+}
+
+pub fn gallery(c: &Connection, album: &str) -> crate::R<Vec<GalleryItem>> {
+    let mut st = c.prepare("SELECT g.file,g.style,g.review,
+        COALESCE(json_extract(s.metadata,'$.series.label'),
+         (SELECT h.label FROM atmosphere_variants v JOIN auto_style_choices h ON h.first_file=v.file
+          WHERE g.style='auto' AND v.style='auto' AND v.album_id=g.album_id AND v.idx<=g.idx
+          ORDER BY v.idx DESC,h.seq DESC LIMIT 1))
+        FROM gallery_paintings g LEFT JOIN shared_paintings s ON s.file=g.file
+        WHERE g.album_id=?1 ORDER BY COALESCE(json_extract(g.review,'$.created'),g.stamp) DESC,g.series,g.style,g.idx,g.file")
+        .map_err(crate::err)?;
+    let fallback = crate::db::get_setting(c, &format!("atmos_auto_style.{album}")).map_err(crate::err)?;
+    let rows = st.query_map([album], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?,
+        r.get::<_,Option<String>>(2)?, r.get::<_,Option<String>>(3)?))).map_err(crate::err)?;
+    rows.map(|row| {
+        let (file, style, value, label) = row.map_err(crate::err)?;
+        let review = value.map(|s| serde_json::from_str(&s)).transpose().map_err(crate::err)?;
+        let label = label.filter(|s| !s.is_empty()).or_else(|| style_label(&style).map(str::to_owned))
+            .or_else(|| fallback.clone()).unwrap_or_else(|| "AI choice".into());
+        Ok(GalleryItem {file, style, label, review})
+    }).collect()
+}
+
+pub fn review(c: &Connection, album: &str, style: &str, file: &str) -> crate::R<Option<Review>> {
+    let raw = c.query_row("SELECT review FROM gallery_paintings WHERE album_id=?1 AND style=?2 AND file=?3",
+        (album,style,file), |r| r.get::<_,Option<String>>(0)).optional().map_err(crate::err)?
+        .ok_or("This image is no longer in this album.")?;
+    raw.map(|s| serde_json::from_str(&s).map_err(crate::err)).transpose()
+}
+
+pub fn allow(c: &mut Connection, data_dir: &std::path::Path, album: &str, style: &str, file: &str) -> crate::R<()> {
+    use crate::err;
+    let name = file.strip_prefix("atmos/").filter(|s| valid_filename(s)).ok_or("Invalid atmosphere image.")?;
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+    let Some(mut review) = review(&tx, album, style, file)? else { return Ok(()) };
+    if review.allowed { return Ok(()); }
+    if let Some(store) = crate::shared_atmos::Store::active(&tx).map_err(err)? {
+        store.allow(&tx, album, file)?;
+    } else {
+        if !data_dir.join("atmos").join(name).is_file() { return Err("The image is missing.".into()); }
+        review.allowed = true;
+        tx.execute("UPDATE painting_reviews SET review=?2 WHERE file=?1",
+            (file, serde_json::to_string(&review).map_err(err)?)).map_err(err)?;
+    }
+    tx.commit().map_err(err)
+}
+
 #[derive(serde::Serialize)]
 pub struct Credit {
     title: String,
@@ -112,7 +174,7 @@ pub fn valid_filename(file: &str) -> bool {
     file.ends_with(".jpg") && !file.chars().any(forbidden) && !reserved(file)
 }
 
-/// Publish one accepted image inside the caller's transaction. Read the current collection
+/// Save one generated image inside the caller's transaction. Read the current collection
 /// on every call so deleting a painting during generation cannot bring it back.
 pub fn append_generated(tx: &rusqlite::Transaction, album: &str, style: &str, batch: &[String],
     name: &str, technique: &str, prompt: &str, only_if_empty: bool) -> crate::R<Vec<String>> {
@@ -121,7 +183,7 @@ pub fn append_generated(tx: &rusqlite::Transaction, album: &str, style: &str, ba
     if only_if_empty && previous.is_empty() && db::has_atmospheres(tx, album).map_err(err)? {
         return Err("This album already has saved atmospheres.".into());
     }
-    let mut saved = db::atmospheres(tx, album, style).map_err(err)?;
+    let mut saved = db::gallery_files(tx, album, style).map_err(err)?;
     tx.execute("INSERT INTO atmosphere_variants(album_id,style,idx,file)
         SELECT ?1,?2,COALESCE(MAX(idx),-1)+1,?3 FROM (
           SELECT idx FROM atmosphere_variants WHERE album_id=?1 AND style=?2
@@ -162,7 +224,7 @@ pub fn delete(conn: &mut Connection, data_dir: &std::path::Path, album: &str, st
         store.delete(&tx, album, style, file)?;
         return tx.commit().map_err(err);
     }
-    let mut files = crate::db::atmospheres(&tx, album, style).map_err(err)?;
+    let mut files = crate::db::gallery_files(&tx, album, style).map_err(err)?;
     let index = files.iter().position(|f| f == file).ok_or("This atmosphere is no longer in this series.")?;
     files.retain(|f| f != file);
     crate::db::replace_atmospheres(&tx, album, style, &files).map_err(err)?;
@@ -181,6 +243,7 @@ pub fn delete(conn: &mut Connection, data_dir: &std::path::Path, album: &str, st
         OR EXISTS(SELECT 1 FROM atmospheres WHERE file=?1)", [file], |row| row.get(0)).map_err(err)?;
     if shared { return tx.commit().map_err(err); }
     tx.execute("DELETE FROM painting_prompts WHERE file=?1", [file]).map_err(err)?;
+    tx.execute("DELETE FROM painting_reviews WHERE file=?1", [file]).map_err(err)?;
 
     let dir = data_dir.join("atmos");
     let path = dir.join(name);

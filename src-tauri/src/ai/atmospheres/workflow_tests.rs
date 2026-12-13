@@ -248,6 +248,7 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
         refs.cover = Some(image_part(&DynamicImage::new_rgb8(32, 32)).unwrap());
     }
     let mut prompts = Vec::new();
+    let mut saved_reviews = Vec::new();
     let result = tauri::async_runtime::block_on(generate_set(
         &api,
         "Test",
@@ -259,12 +260,14 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
         allow_repaint,
         persona,
         |_, _| {},
-        |files, medium, technique, prompt| {
+        |files, medium, technique, prompt, review| {
             assert_eq!(technique, "monotype");
             assert_eq!(medium, style.map_or("Monotype", |p| p.label));
-            assert_eq!(files.len(), prompts.len() + 1);
+            assert_eq!(files.len(), saved_reviews.len() + 1);
+            assert_eq!(review.reason.is_some(), !review.allowed);
+            saved_reviews.push(review.clone());
             assert_eq!(image::image_dimensions(temp.path().join(files.last().unwrap())).unwrap(), saved);
-            prompts.push(prompt.to_owned());
+            if review.allowed { prompts.push(prompt.to_owned()); }
             Ok(())
         },
     ));
@@ -274,21 +277,20 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
     // Only repaints after a failed review use the more expensive quality.
     assert_eq!(qualities.iter().filter(|q| q.as_str() == "high").count(), expected_paints - 3);
     assert_eq!(stages[0..2], ["album_scenes", "scene_review"]);
-    if expected.is_empty() {
-        assert!(result.unwrap_err().contains("No painting passed"));
-        assert!(prompts.is_empty());
-        assert_eq!(temp.path().join("atmos").read_dir().unwrap().count(), 0);
-    } else {
-        assert_eq!(result.unwrap().len(), expected.len());
-        for (prompt, scene) in prompts.iter().zip(expected) {
-            assert!(prompt.split("Keep the other scenes out of this frame. ").nth(1).unwrap().starts_with(scene), "{prompt} should contain {scene}");
-        }
+    assert_eq!(result.unwrap().len(), expected_paints);
+    assert_eq!(temp.path().join("atmos").read_dir().unwrap().count(), expected_paints);
+    assert_eq!(saved_reviews.iter().filter(|r| r.repaint).count(), expected_paints - 3);
+    assert_eq!(prompts.len(), expected.len());
+    for (prompt, scene) in prompts.iter().zip(expected) {
+        assert!(prompt.split("Keep the other scenes out of this frame. ").nth(1).unwrap().starts_with(scene), "{prompt} should contain {scene}");
     }
 }
 
 #[test]
 fn every_painting_is_reviewed_and_repainted_at_most_once() {
     let ok = (false, true, true);
+    // Two rejected scenes are still saved even when only the last one enters playback.
+    run_case(false, false, &[(false, false, true), (false, false, true), ok], 3, &["Scene 3"]);
     run_case(false, false, &[(false, false, true), ok, ok], 3, &["Scene 2", "Scene 3"]);
     // A cover restaging is replaced by the revised scene.
     run_case(true, true, &[(true, true, true), ok, ok, ok], 4, &["Revised scene", "Scene 2", "Scene 3"]);
@@ -299,7 +301,7 @@ fn every_painting_is_reviewed_and_repainted_at_most_once() {
 }
 
 #[test]
-fn restagings_of_the_cover_are_never_published() {
+fn restagings_of_the_cover_are_retained_but_never_play_automatically() {
     let copy = (true, true, true);
     run_case(true, true, &[copy; 6], 6, &[]);
     run_case(false, true, &[(false, true, false); 6], 6, &[]);

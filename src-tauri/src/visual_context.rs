@@ -31,8 +31,9 @@ impl References {
         let shared = crate::shared_atmos::Store::active(db)?;
         let mut query = db.prepare("WITH files AS (
             SELECT album_id,file,1 AS styled,rowid AS seq FROM atmosphere_variants WHERE ?2=0
+              AND file IN (SELECT file FROM active_paintings)
             UNION ALL SELECT album_id,file,0,rowid FROM atmospheres WHERE ?2=0
-            UNION ALL SELECT album_id,file,1,stamp FROM shared_paintings WHERE ?2=1 AND album_id<>''
+            UNION ALL SELECT album_id,file,1,stamp FROM active_paintings WHERE ?2=1 AND album_id<>''
         ), ranked AS (
             SELECT *,row_number() OVER (PARTITION BY album_id ORDER BY styled DESC,seq DESC) AS slot FROM files
         ), sample AS (

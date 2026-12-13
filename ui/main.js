@@ -2766,7 +2766,10 @@ window.addEventListener('blur', () => show(exitFullscreen, false));
 exitFullscreen.addEventListener('click', () => toggleFullscreen(false));
 $('albumMenuBtn').addEventListener('click', async () => {
   const opening = $('albumMenu').classList.contains('hidden');
-  if (opening && state.viewAlbum) fillAlbumGenre(state.viewAlbum);
+  if (opening && state.viewAlbum) {
+    fillAlbumGenre(state.viewAlbum);
+    generatedGallery.updateBadge(state.viewAlbum.id);
+  }
   show($('albumMenu'), opening);
   showFullscreenAction(await playerWindow.isFullscreen());
 });
@@ -2795,29 +2798,39 @@ $('openImageFolder').addEventListener('click', async () => {
   catch (e) { toast(String(e), 5000); }
 });
 const deleteAtmosDialog = $('deleteAtmosDialog');
-$('deleteAtmosBtn').addEventListener('click', () => {
-  if (!visiblePainting || visiblePainting.set.albumId !== state.viewAlbum?.id) return;
-  const {set, file} = visiblePainting, album = state.viewAlbum;
-  show($('albumMenu'), false);
+function confirmDelete(album, file) {
+  if (deleteAtmosDialog.open) return Promise.resolve(false);
   $('deleteAtmosPreview').src = asset(file);
   $('deleteAtmosAlbum').textContent = [album.artist, album.title].filter(Boolean).join(' — ');
   deleteAtmosDialog.returnValue = '';
-  deleteAtmosDialog.addEventListener('close', async () => {
-    $('deleteAtmosPreview').removeAttribute('src');
-    if (state.view === 'album') $('albumMenuBtn').focus({preventScroll:true});
-    if (deleteAtmosDialog.returnValue !== 'delete') return;
-    try {
-      await invoke('delete_atmosphere', {albumId:album.id, style:set.style, file});
-      if (state.playing?.album.id === album.id) syncTv(true);
-      if (state.viewAlbum?.id === album.id) {
-        const next = playlist?.shown === file
-          ? playlist.files[(playlist.files.indexOf(file) + 1) % playlist.files.length] : playlist?.shown;
-        await startAtmospheres(album.id, false, next);
-      }
-      toast('Atmosphere deleted');
-    } catch (e) { toast(String(e), 5000); }
-  }, {once:true});
-  deleteAtmosDialog.showModal();
+  return new Promise(resolve => {
+    deleteAtmosDialog.addEventListener('close', () => {
+      $('deleteAtmosPreview').removeAttribute('src');
+      resolve(deleteAtmosDialog.returnValue === 'delete');
+    }, {once:true});
+    deleteAtmosDialog.showModal();
+  });
+}
+function galleryChanged(albumId, removed) {
+  if (state.playing?.album.id === albumId) syncTv(true);
+  if (state.viewAlbum?.id !== albumId) return;
+  const next = removed && playlist?.shown === removed
+    ? playlist.files[(playlist.files.indexOf(removed) + 1) % playlist.files.length] : playlist?.shown;
+  startAtmospheres(albumId, false, next);
+}
+const generatedGallery = createGeneratedGallery({confirmDelete, changed:galleryChanged});
+$('deleteAtmosBtn').addEventListener('click', async () => {
+  if (!visiblePainting || visiblePainting.set.albumId !== state.viewAlbum?.id) return;
+  const {set, file} = visiblePainting, album = state.viewAlbum;
+  show($('albumMenu'), false);
+  const confirmed = await confirmDelete(album, file);
+  if (state.view === 'album') $('albumMenuBtn').focus({preventScroll:true});
+  if (!confirmed) return;
+  try {
+    await invoke('delete_atmosphere', {albumId:album.id, style:set.style, file});
+    galleryChanged(album.id, file);
+    toast('Atmosphere deleted');
+  } catch (e) { toast(String(e), 5000); }
 });
 $('showAtmosBtn').addEventListener('click', () => {
   show($('albumMenu'), false);
@@ -2833,6 +2846,7 @@ $('genBtn').addEventListener('click', () => {
 let storageFolder, storageBusy = false, storageUnavailable = false, lastConflicts = '';
 function refreshSharedPaintings(albums, force = false) {
   if (state.viewAlbum && (force || albums.includes(state.viewAlbum.id))) {
+    generatedGallery.refresh(state.viewAlbum.id);
     startAtmospheres(state.viewAlbum.id, false, playlist?.shown);
     showStyle(state.viewAlbum.id);
   }
@@ -3074,8 +3088,15 @@ async function paintingReady({ albumId, style, files }) {
   }
 }
 listen('atmos-image-ready', ({ payload }) => {
-  paintingReady(payload);
+  if (!payload.pending) paintingReady(payload);
+  generatedGallery.refresh(payload.albumId);
+  if (state.viewAlbum?.id === payload.albumId && !$('albumMenu').classList.contains('hidden')) {
+    generatedGallery.updateBadge(payload.albumId);
+  }
   if (payload.firstInSeries && styleAlbum === payload.albumId) showStyle(payload.albumId);
+});
+listen('atmos-generation-finished', ({payload:{title, generated, allowed}}) => {
+  toast(`${title} · ${generated} generated · ${allowed} approved · ${generated - allowed} to review`, 7500);
 });
 async function generate(a, automatic = false) {
   const style = albumStyle(a.id);
@@ -3099,7 +3120,6 @@ async function generate(a, automatic = false) {
       onlyIfEmpty: automatic, count: automatic ? Number(playImageCount.value) : 3 });
     if (!files.length) return;
     paintingReady({ albumId: a.id, style, files });
-    toast(`New atmospheres saved · ${a.title}`);
   } catch (e) {
     toast(String(e), 6000);
   } finally {
@@ -3113,7 +3133,50 @@ listen('atmos-progress', ({ payload }) => {
   }
 });
 
-/* ---------------- keyboard ---------------- */
+/* ---------------- back navigation and keyboard ---------------- */
+
+// Use the same dismissal paths as the buttons, including focus restoration,
+// cancelled confirmations and crate/genre edits. Never change playback here.
+function navigateBack() {
+  const dialogs = document.querySelectorAll('dialog[open]');
+  const dialog = document.activeElement?.closest('dialog[open]') || dialogs[dialogs.length - 1];
+  if (dialog) {
+    if (dialog.classList.contains('closing')) return;
+    if (dialog === $('audioDialog') && !$('groupEditor').hidden) {
+      $('heosCancel').click();
+    } else if (dialog.requestClose) {
+      dialog.requestClose('');
+    } else if (dialog.dispatchEvent(new Event('cancel', {cancelable:true}))) {
+      dialog.close('');
+    }
+    return;
+  }
+  const modal = document.querySelector('.modal:not(.hidden)');
+  if (modal === $('article') && !$('articleMenu').classList.contains('hidden')) {
+    toggleArticleMenu(false);
+    $('articleMore').focus();
+  } else if (modal) modal.querySelector('.close').click();
+  else if (!$('menu').classList.contains('hidden')) closeMenu();
+  else if (!$('search').classList.contains('hidden')) closeSearch();
+  else if (state.view === 'crates') albumCrates.escape();
+  else if (state.view === 'genres') genresView.escape();
+  else if (state.view === 'album') {
+    if (coverPull) { resetCoverPull(); updateAtmosView(); }
+    else if ($('playerVolume').classList.contains('open')) playerVolume.close(true);
+    else if (!$('albumMenu').classList.contains('hidden')) {
+      show($('albumMenu'), false);
+      $('albumMenuBtn').focus({preventScroll:true});
+      poke();
+    } else closeAlbum();
+  } else if (state.view === 'library') {
+    if (albumCrates.dismissDock()) return;
+    if (browsingNew) leaveNew();
+    else if (activeCrate) $('closeLibraryCrate').click();
+    else return false;
+  }
+}
+
+bindBackNavigation(navigateBack);
 
 window.addEventListener('keydown', (e) => {
   if (['clearSearch', 'exitFullscreen', 'paintingCredit'].includes(e.target.id) && (e.key === 'Enter' || e.key === ' ')) return;
@@ -3131,15 +3194,9 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.target.matches('input, select, textarea')) return;
   if (e.key === 'Escape') {
-    if (coverPull) { resetCoverPull(); updateAtmosView(); return; }
-    if (modalOpen) document.querySelectorAll('.modal').forEach((m) => show(m, false));
-    else if (!$('menu').classList.contains('hidden')) closeMenu();
-    else if (!$('search').classList.contains('hidden')) closeSearch();
-    else if (state.view === 'library' && albumCrates.dismissDock()) return;
-    else if (state.view === 'crates') albumCrates.escape();
-    else if (state.view === 'genres') genresView.escape();
-    else if (state.view === 'album') closeAlbum();
-    else if (tvActive && navigator.userAgent.includes('Linux')) invoke('set_presenter', {display:null}).catch(e => toast(String(e)));
+    if (navigateBack() === false && tvActive && navigator.userAgent.includes('Linux')) {
+      invoke('set_presenter', {display:null}).catch(e => toast(String(e)));
+    }
     return;
   }
   if (modalOpen || !$('menu').classList.contains('hidden')) return;
@@ -3159,7 +3216,7 @@ window.addEventListener('keydown', (e) => {
   if (state.view === 'album') {
     if (e.key === 'ArrowRight') next();
     else if (e.key === 'ArrowLeft') prev();
-    else if (e.key === 'Backspace') closeAlbum();
+    else if (e.key === 'Backspace') navigateBack();
     poke();
     return;
   }
