@@ -1896,8 +1896,20 @@ test('visual direction follows the cover, preserves explicit styles and never tu
     assert.equal(await slider.getAttribute('aria-valuetext'), label);
   }
   assert.match(await page.locator('#directionHelp').textContent(), /no cover/);
+  assert.equal(await page.locator('#aiPersona').isEnabled(), true);
   assert.equal(await page.locator('#aiStyle').textContent(), 'Default · Cinematic');
-  await page.evaluate(() => { focused().art = true; showStyle(focused().id); });
+  await page.evaluate(() => {
+    localStorage.setItem('muso.persona.' + focused().id, 'Scenographer');
+    focused().art = true;
+    showStyle(focused().id);
+  });
+  assert.equal(await page.locator('#aiPersona').isDisabled(), true);
+  assert.equal(await page.locator('#albumPersona').textContent(), 'Paused · Cover style');
+  assert.match(await page.locator('#directionHelp').textContent(), /style reference/);
+  await slider.press('ArrowLeft');
+  assert.equal(await page.locator('#aiPersona').isEnabled(), true);
+  assert.equal(await page.locator('#aiPersona').textContent(), 'Scenographer');
+  await slider.press('ArrowRight');
   assert.equal(await page.locator('#aiStyle').textContent(), 'Default · Cover style');
   assert.equal(await page.locator('#researchToggle').isChecked(), false);
   assert.equal(await page.evaluate(() => window.generationRequests), undefined);

@@ -1653,7 +1653,7 @@ const directions = [
   ['accent', 'Cover accents', 'The music leads. One feature of the cover, such as a colour contrast, ties the scenes together.'],
   ['balanced', 'Balanced', 'The cover and the music shape the look together. Album details guide each new scene.'],
   ['inspired', 'Cover-inspired', 'The images borrow the cover’s technique, colours and sense of space. The music guides the subject.'],
-  ['cover', 'Cover style', 'Muso derives the style from the cover’s materials, light and colours. Album details inspire new scenes.'],
+  ['cover', 'Cover style', 'Muso sends the cover as a style reference for each new scene. The artist persona is paused. Image input charges apply.'],
 ];
 const savedDirection = localStorage.getItem('muso.coverInfluence');
 influenceSlider.value = Math.max(0, directions.findIndex(([key]) => key === savedDirection));
@@ -1672,9 +1672,15 @@ function showDirection(id) {
     if (preview.getAttribute('src') !== url) preview.src = url;
   } else preview.removeAttribute('src');
   const override = styleNames[albumStyleOverride(id)];
-  $('directionHelp').textContent = detail + (album && !album.art && key !== 'research'
-    ? ' This album has no cover, so Muso will use album and track details.'
-    : override && key !== 'research' ? ' Your ' + override + ' preset keeps its technique and surface.' : '');
+  let help = detail;
+  if (album && !album.art && key !== 'research') {
+    help = 'This album has no cover. Muso will use the album and track details with your usual style and persona settings.';
+  } else if (override && key === 'cover') {
+    help = 'Your ' + override + ' preset sets the technique. Muso uses the cover in planning and pauses the artist persona. Choose the default style to send the cover to the image model.';
+  } else if (override && key !== 'research') {
+    help += ' Your ' + override + ' preset keeps its technique and surface.';
+  }
+  $('directionHelp').textContent = help;
 }
 $('directionCover').addEventListener('error', () => { $('directionCover').hidden = true; });
 influenceSlider.addEventListener('input', () => {
@@ -1704,13 +1710,14 @@ function albumPersona(id) {
   return albumPersonaOverride(id) || defaultPersona();
 }
 function showPersona(id) {
+  const paused = directions[influenceSlider.valueAsNumber][0] === 'cover' && albumsById.get(id)?.art;
   const selected = albumPersonaOverride(id);
   const defaultLabel = 'Default · ' + personaChoices.get(defaultPersona()).textContent;
   $('personaDefault').textContent = defaultLabel;
   const label = ['music', 'random', 'none'].includes(selected) ? personaChoices.get(selected).textContent : selected;
   for (const trigger of personaTriggers) {
-    trigger.disabled = !id;
-    trigger.textContent = label || defaultLabel;
+    trigger.disabled = !id || paused;
+    trigger.textContent = paused ? 'Paused · Cover style' : label || defaultLabel;
   }
   for (const [value, choice] of personaChoices) choice.setAttribute('aria-pressed', String(value === selected));
 }

@@ -9,6 +9,7 @@ fn read_request(stream: &TcpStream) -> Option<Value> {
     if reader.read_line(&mut line).unwrap() == 0 {
         return None;
     }
+    let path = line.split_whitespace().nth(1).unwrap().to_owned();
     let mut size = None;
     loop {
         line.clear();
@@ -24,7 +25,11 @@ fn read_request(stream: &TcpStream) -> Option<Value> {
     }
     let mut bytes = vec![0; size.unwrap()];
     reader.read_exact(&mut bytes).unwrap();
-    Some(serde_json::from_slice(&bytes).unwrap())
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    if path.starts_with("/images/") {
+        assert_eq!(path, if body.get("images").is_some() { "/images/edits" } else { "/images/generations" });
+    }
+    Some(body)
 }
 
 #[test]
@@ -59,6 +64,8 @@ fn run_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, bool, bool
 }
 
 fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, bool, bool)], expected_paints: usize, expected: &[&str], style: Option<Preset>, persona: PersonaChoice, images: ImageSettings) {
+    let pause_persona = with_cover && images.influence == Influence::Cover;
+    let direct = pause_persona && style.is_none();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base = format!("http://{addr}");
@@ -86,6 +93,7 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
             assert_eq!(body["model"], if stage == "paint" { model } else { "gpt-6.2-sol" });
             let parts = &body["messages"][1]["content"];
             let expected_artist = match persona {
+                _ if pause_persona => None,
                 PersonaChoice::Assigned(artist) => Some(artist),
                 PersonaChoice::MatchMusic if stage != "album_scenes" => Some(personas::by_name("Mangaka").unwrap()),
                 _ => None,
@@ -105,12 +113,11 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                     assert_eq!(parts.as_array().unwrap().iter().any(|v| v["type"] == "image_url"), sends_cover);
                     assert!(parts[0]["text"].as_str().unwrap().contains("Die zwei Achsen"));
                     assert!(!parts[0]["text"].as_str().unwrap().contains("## Anwendung an den drei Pilotplatten"));
-                    assert!(parts[1]["text"].as_str().unwrap().contains(if style.is_some() { "supplied" } else { "catalogue" }));
                     let input: Value = serde_json::from_str(parts[1]["text"].as_str().unwrap()).unwrap();
                     assert_eq!(input["visual_direction"], images.influence.direction(sends_cover.then_some(&Value::Null)));
                     let history = input.pointer("/medium/technique_history");
-                    assert_eq!(input.get("artist_commission").is_some(), matches!(persona, PersonaChoice::Assigned(_)));
-                    let matching = matches!(persona, PersonaChoice::MatchMusic);
+                    assert_eq!(input.get("artist_commission").is_some(), !pause_persona && matches!(persona, PersonaChoice::Assigned(_)));
+                    let matching = !pause_persona && matches!(persona, PersonaChoice::MatchMusic);
                     assert_eq!(input.get("artist_roster").is_some(), matching);
                     let field = body.pointer("/response_format/json_schema/schema/properties/artist_persona");
                     assert_eq!(field.is_some(), matching);
@@ -122,6 +129,9 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                     if let Some(p) = style {
                         assert_eq!(input["medium"]["supplied"]["surface"], p.surface);
                         assert!(history.is_none());
+                    } else if direct {
+                        assert_eq!(input["medium"], json!({"source":"original artwork"}));
+                        assert!(body.pointer("/response_format/json_schema/schema/properties/cover_language").is_some());
                     } else {
                         assert_eq!(input["medium"]["catalogue"].as_array().unwrap().len(), 22);
                         assert!(input["medium"]["catalogue"][0]["surface"].is_string());
@@ -133,6 +143,10 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                         "style_reason":"Documented printing","style_name":"Monotype","technique":"monotype","style_direction":"Layered ink",
                         "scenes":[tests::fixture_scene("First scene"),tests::fixture_scene("Second scene"),tests::fixture_scene("Third scene")]});
                     if matching { plan["artist_persona"] = json!("Mangaka"); }
+                    if direct {
+                        plan["cover_language"] = json!({"process":"Dry ink","light_and_colour":"Strong light",
+                            "composition":"Opposing diagonals","visual_world":"Period dress"});
+                    }
                     plan
                 }
                 "scene_review" => {
@@ -147,7 +161,16 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                 "paint" => {
                     assert_eq!(body["size"], api_size);
                     let prompt = body["prompt"].as_str().unwrap();
-                    for i in 1..=3 { assert!(prompt.contains(&format!("\n{i}. "))); }
+                    if direct {
+                        let cover = image_part(&DynamicImage::new_rgb8(32, 32)).unwrap();
+                        assert_eq!(body["images"], json!([{"image_url":cover["image_url"]["url"]}]));
+                        assert!(prompt.contains("Opposing diagonals") && prompt.contains("Period dress"));
+                        assert!(!prompt.contains("Series descriptions") && !prompt.contains("data:image"));
+                    } else {
+                        assert!(body.get("images").is_none());
+                        for i in 1..=3 { assert!(prompt.contains(&format!("\n{i}. "))); }
+                    }
+                    if pause_persona { assert!(!prompt.contains("commissioned for")); }
                     assert!(prompt.contains("Render only scene "));
                     assert!(prompt.contains("Composition: Two figures stand shoulder to shoulder inside a narrow doorway."));
                     assert!(prompt.contains("Emotional reading: The narrowing gap builds tension."));
@@ -179,10 +202,16 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                         assert_eq!(input["previous_scenes"], json!(["Foreground silhouette", "Foreground silhouette"]));
                     }
                     let (duplicate, grounded, craft) = reviews.next().expect("review budget exceeded");
-                    json!({"near_duplicate":duplicate,"grounded":grounded,"mood_matches":true,"craft_ok":craft,"explicit_violation":!craft,
+                    assert_eq!(body.pointer("/response_format/json_schema/schema/properties/cover_staging_matches").is_some(), direct);
+                    let mut review = json!({"near_duplicate":duplicate && !direct,"grounded":grounded,"mood_matches":true,"craft_ok":craft,"explicit_violation":!craft,
                         "new_subject":"Foreground silhouette","style_matches":true,"style_evidence":"Matte shadows",
                         "visible_musical_detail":"Spacing","repeats_scene":false,
-                        "reason":"Visual audit","replacement":"Revised scene"})
+                        "reason":"Visual audit","replacement":"Revised scene"});
+                    if direct {
+                        review["cover_process_matches"] = json!(true);
+                        review["cover_staging_matches"] = json!(!duplicate);
+                    }
+                    review
                 }
                 _ => panic!("Unexpected stage {stage}"),
             };
@@ -293,7 +322,7 @@ fn full_hd_crop_preserves_the_entire_width_and_centres_vertically() {
 #[test]
 fn every_render_has_the_full_ordered_series_and_one_target() {
     let scene: Scene = serde_json::from_value(tests::fixture_scene("Ochre strata")).unwrap();
-    let look = Look { medium: "Ink".into(), surface: "Matte", portrait: "Ochre".into() };
+    let look = Look { reference_url: None, medium: "Ink".into(), surface: "Matte", portrait: "Ochre".into() };
     for count in 3..=5 {
         let series: Vec<_> = (1..=count).map(|n| format!("Composition {n}")).collect();
         for index in 0..count {
@@ -316,11 +345,28 @@ fn manual_style_applies_its_look_and_surface_even_when_the_planner_proposes_anot
 }
 
 #[test]
-fn automatic_series_keeps_its_commission_through_a_repaint() {
+fn cover_style_repaints_staging_drift_with_the_same_reference_and_no_persona() {
     let ok = (false, true, true);
     let images = serde_json::from_value(json!({"model":"sunburst","resolution":"4k","influence":"cover"})).unwrap();
     run_styled_case(true, true, &[(true, true, true), ok, ok, ok], 4,
         &["Revised scene", "Scene 2", "Scene 3"], None, resolve_persona(Some("music"), false).unwrap(), images);
+}
+
+#[test]
+fn cover_inspired_keeps_the_artist_through_a_repaint() {
+    let ok = (false, true, true);
+    let images = ImageSettings { influence: Influence::Inspired, ..Default::default() };
+    run_styled_case(true, true, &[(true, true, true), ok, ok, ok], 4,
+        &["Revised scene", "Scene 2", "Scene 3"], None, PersonaChoice::MatchMusic, images);
+}
+
+#[test]
+fn cover_style_overrides_an_explicit_scenographer_only_with_an_artwork() {
+    let images = ImageSettings { influence: Influence::Cover, ..Default::default() };
+    for with_cover in [true, false] {
+        run_styled_case(with_cover, false, &[(false, true, true); 3], 3, &["Scene 1", "Scene 2", "Scene 3"],
+            None, resolve_persona(Some("Scenographer"), false).unwrap(), images);
+    }
 }
 
 #[test]

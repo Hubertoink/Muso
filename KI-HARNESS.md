@@ -14,6 +14,8 @@ Die Position gilt auf diesem Gerät für neue Bildserien. Die fünf Stufen steue
 
 Bei den beiden höchsten Stufen und vorhandenem Cover wählt Muso standardmäßig die Technik passend zum Artwork. Ein ausdrücklich gesetztes Album-Preset bleibt verbindlich. Bei Pixel Art kann etwa der Gelb-Pink-Kontrast von *Butter* in klar abgegrenzten Farbflächen erscheinen. Ohne Artwork gelten die normale Stilwahl und die verfügbaren Albumdaten. Die gespeicherte Reglerposition bleibt für andere Alben erhalten.
 
+Bei **Cover style** und vorhandenem Cover pausiert die Artist Persona. Ihre Auswahl bleibt gespeichert. Mit dem Standardstil erhält das Bildmodell für jede Szene und jede optionale Korrektur das verkleinerte Cover direkt als Referenz. Dafür können Kosten für die Bildeingabe anfallen. Ein fest gewähltes Preset nutzt die Coveranalyse in der Planung und der Prüfung. Wer die Persona zusammen mit starkem Covereinfluss nutzen möchte, kann **Cover-inspired** wählen.
+
 Der Schalter für neue Webrecherche bleibt unabhängig. Auch bei ausgeschalteter Suche stehen vorhandene Recherchen, Artikel, Credits und Trackdaten zur Verfügung. Beim Verstellen des Reglers entstehen keine API-Aufrufe.
 
 ## Was sich in der Bildgenerierung geändert hat
@@ -21,13 +23,21 @@ Der Schalter für neue Webrecherche bleibt unabhängig. Auch bei ausgeschalteter
 Die [Planung und Bildprüfung](src-tauri/src/ai/atmospheres.rs) verwenden die bestehenden Modellaufrufe. Die Hinweise aus dem ImageGen-Skill zu Referenzrollen, beobachtbaren Merkmalen und gezielten Korrekturen sind in die Arbeitsaufträge eingeflossen.
 
 1. **Albumbezug verfolgen.** Der Plan benennt pro Szene einen musikalischen Anlass, eine sichtbare Beziehung und eine emotionale Lesart. Gibt es strukturierte musikalische Belege, muss die Serie mindestens einen davon verwenden. Die Szenenprüfung kontrolliert die Zuordnung zum Stück und zur jeweiligen Remixfassung. Wenn sie ein Motiv ändert, kann sie Detail und Lesart gemeinsam anpassen. Die Bildprüfung bekommt den aufgelösten Beleg sowie die tatsächlich angeforderte Szene und vergleicht beides mit dem Ergebnis. Eine gleichwertige visuelle Lösung ist zulässig.
-2. **Stil konkret festlegen.** Der Planer sieht die Eigenschaften der 22 Presets und beschreibt zwei sichtbare Merkmale für die Serie. Das Cover wird bei starker Gewichtung als Bild analysiert. Der Bildgenerator erhält die daraus abgeleiteten Vorgaben als Text. Die Prüfung sieht wieder das Cover und die erzeugte Szene. Bei manueller Wahl bestimmt das Preset Technik und Oberfläche, die Persona den Blickwinkel. So sind Papierkanten in einer Collage erwünscht und ein falsches Raster bei Pixel Art ein möglicher Ablehnungsgrund.
+2. **Stil konkret festlegen.** Bei direkter Coverreferenz entfallen der Katalog der 22 Presets und die Liste der zuletzt verwendeten Techniken. Muso beschreibt die Machart, die Licht- und Farbverteilung, den Bildaufbau und die dargestellte Welt. In der Prüfung müssen sowohl die künstlerische Ausführung als auch die Inszenierung bestehen. Die Komposition soll denselben Prinzipien folgen und zugleich ein eigenständiges Bild ergeben.
 3. **Kompositionen vergleichen.** Die Bildprüfung beschreibt die beobachtete Szene und erhält die Beschreibungen aller bereits angenommenen Szenen dieser Serie. Ein wiederkehrendes Material darf den Zusammenhang stiften. Eine fast identische Inszenierung führt zur Ablehnung. Der Vergleich innerhalb einer Serie beruht auf Beschreibungen und kann feine visuelle Wiederholungen übersehen.
 4. **Spärliche Quellen ehrlich nutzen.** Bei schwacher Quellenlage helfen Trackfolge, Credits und bekannte Laufzeiten. Längenunterschiede können Größenverhältnisse anregen. Tempo und Energie lassen sich daraus nicht ableiten. Eine Verwendung im DJ-Set erzwingt keine Tanzfläche. Muso analysiert für diese Planung keine Audiodateien. Die [Genre-Taxonomie](GENRE-TAXONOMIE.md) trennt Stimme, Tempo, Energie und Abstraktion.
 
 Fehlender Musikbezug, deutlich falsche Technik, eine Coverkopie, eine wiederholte Szene oder ein expliziter Regelverstoß verhindern die Freigabe. Handwerk und Stimmung werden getrennt bewertet. Bei aktivierter Korrektur kann Muso eine Szene einmal neu zeichnen lassen. Die Korrektur erhält das wesentliche Detail und die gemeinsame Oberfläche. Die besser bewertete zulässige Fassung gewinnt.
 
-## Test mit vier Alben
+## Vergleich mit High Contrast · *The Agony & The Ecstasy*
+
+Die frühere Serie *The Weight of Light* erkannte die Ölmalerei. Gleichzeitig legte der gemeinsame Prompt mit der Persona „Scenographer“ ein britisches Gemeindehaus der frühen 2010er fest. Die drei Bilder behielten warme Brauntöne und seitliches Licht. Zeit, Figurenanordnung und Dramatik wichen deutlich vom Cover ab. Die genaue Reglerposition ist in den früheren Prompts nicht gespeichert.
+
+Für *Ivory Under Strain* erhielt das Bildmodell das Cover direkt. Muso verwendete die gespeicherte Recherche, den Standardstil und die höchste Reglerstufe. Es entstanden drei Bilder in 1080p ohne Repaints. Alle drei bestanden die automatische Prüfung. Die kräftigen Diagonalen zwischen Armen und Stoff im ersten Bild und die dicht gestaffelten Gesichter im dritten greifen die barocke Bildsprache auf. Das zweite Bild wirkt durch die fast spiegelgleiche Anordnung etwas starr. Das helle Tuch bindet die Serie zusammen, nimmt aber in jeder Szene viel Raum ein.
+
+Der Vergleich zeigt den gemeinsamen Effekt mehrerer Änderungen. Die Persona, die direkte Bildreferenz und die Vorgaben zur Bildwelt änderten sich gleichzeitig. Der Einfluss der Persona allein lässt sich daraus nicht beziffern.
+
+## Ausgangstest mit vier Alben in Version 0.1.65
 
 Pro Album liefen die Recherche, die Planung, drei Generierungen mit GPT Image 2.6 Flare in 1080p und die Bildprüfung. Gewählt waren **Cover style**, automatische Technik und eine zur Musik passende Persona. Die Testdateien liegen getrennt von der Bibliothek. Es gab keine Repaints.
 
@@ -44,7 +54,7 @@ Die elf Freigaben sind Entscheidungen der automatischen Prüfung. Besonders bei 
 
 Die [Oberflächentests](tests/library-touch.test.mjs) prüfen unter anderem das Speichern der Richtung, den separaten Rechercheschalter, die manuelle Stilwahl und den Fall ohne Cover. Die [simulierten Abläufe](src-tauri/src/ai/atmospheres/workflow_tests.rs) prüfen die Übergabe an Planung, Rendering und Prüfung einschließlich einer Korrektur. Die Tests im [Bildmodul](src-tauri/src/ai/atmospheres.rs) prüfen die fünf Richtungen, Quellen und Freigaberegeln.
 
-Für einen belastbaren Vergleich wären dieselben Stücke und Stile an beiden Reglerenden nötig. Dabei ließen sich ohne Cover und Titel die Zuordnung zum Stück sowie separat die Stiltreue beurteilen. Auch ein kürzerer Bildprompt mit nur einer Zielszene wäre eine eigene Vergleichsbedingung. Bis zu diesem Vergleich enthält der Prompt die geordnete Serie und eine ausdrücklich markierte Zielszene.
+Für einen belastbaren Vergleich wären dieselben Stücke und Stile an beiden Reglerenden nötig. Dabei ließen sich ohne Cover und Titel die Zuordnung zum Stück sowie separat die Stiltreue beurteilen. Mit direkter Coverreferenz erhält das Bildmodell nur die Zielszene und die gemeinsamen Stilmerkmale. In allen anderen Fällen sieht es auch die geordnete Serie.
 
 ## Beobachtungen aus älteren Serien
 
