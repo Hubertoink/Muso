@@ -5,7 +5,16 @@ pub(crate) use atmospheres::resolve_persona;
 pub(crate) use atmospheres::genre_illustration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+pub const DISABLED: &str = "AI is off. Turn on Enable AI in AI Features.";
+// Multi-step jobs can retain a key after the user turns AI off. Check again at each request.
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_enabled(enabled: bool) {
+    ENABLED.store(enabled, Ordering::SeqCst);
+}
 
 const API: &str = "https://api.openai.com/v1";
 // Scene planning, style choice and image critique decide what gets painted, so they use the stronger model.
@@ -159,6 +168,7 @@ async fn post(client: &reqwest::Client, key: &str, endpoint: &str, body: Value) 
 }
 
 async fn post_to(client: &reqwest::Client, key: &str, url: &str, body: Value) -> Result<Value, String> {
+    if !ENABLED.load(Ordering::SeqCst) { return Err(DISABLED.into()); }
     let resp = client
         .post(url)
         .bearer_auth(key)

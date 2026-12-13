@@ -95,11 +95,15 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         set_setting(&tx, "scanner.album_ellipsis_v1", "1")?;
     }
     tx.commit()?;
+    attach_album_view(&c)?;
+    Ok(c)
+}
+
+pub(crate) fn attach_album_view(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch("CREATE TEMP VIEW resolved_albums AS SELECT a.id,a.artist,a.title,a.year,a.genre,
         (a.has_art=1 OR COALESCE(s.has_art,0)=1) AS has_art,
         COALESCE(a.cover_file,s.cover_file,CASE WHEN s.has_art=1 THEN s.id || '.jpg' END) AS cover_file,
-        a.sort_key FROM albums a LEFT JOIN albums s ON a.art_source=s.id;")?;
-    Ok(c)
+        a.sort_key FROM albums a LEFT JOIN albums s ON a.art_source=s.id;")
 }
 
 #[derive(Serialize, Clone)]

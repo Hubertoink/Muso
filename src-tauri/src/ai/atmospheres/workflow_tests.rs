@@ -101,11 +101,13 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
             }
             let response = match stage {
                 "album_scenes" => {
-                    assert_eq!(parts.as_array().unwrap().iter().any(|v| v["type"] == "image_url"), with_cover && style.is_none());
+                    let sends_cover = with_cover && (style.is_none() || images.influence != Influence::Research);
+                    assert_eq!(parts.as_array().unwrap().iter().any(|v| v["type"] == "image_url"), sends_cover);
                     assert!(parts[0]["text"].as_str().unwrap().contains("Die zwei Achsen"));
                     assert!(!parts[0]["text"].as_str().unwrap().contains("## Anwendung an den drei Pilotplatten"));
                     assert!(parts[1]["text"].as_str().unwrap().contains(if style.is_some() { "supplied" } else { "catalogue" }));
                     let input: Value = serde_json::from_str(parts[1]["text"].as_str().unwrap()).unwrap();
+                    assert_eq!(input["visual_direction"], images.influence.direction(sends_cover.then_some(&Value::Null)));
                     let history = input.pointer("/medium/technique_history");
                     assert_eq!(input.get("artist_commission").is_some(), matches!(persona, PersonaChoice::Assigned(_)));
                     let matching = matches!(persona, PersonaChoice::MatchMusic);
@@ -117,14 +119,17 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                         assert_eq!(field.unwrap()["enum"], json!(names));
                         assert!(names.contains(&&json!("Mangaka")));
                     }
-                    if style.is_some() {
+                    if let Some(p) = style {
+                        assert_eq!(input["medium"]["supplied"]["surface"], p.surface);
                         assert!(history.is_none());
                     } else {
+                        assert_eq!(input["medium"]["catalogue"].as_array().unwrap().len(), 22);
+                        assert!(input["medium"]["catalogue"][0]["surface"].is_string());
                         let history = history.unwrap();
                         assert_eq!(history["recent_choices_newest_first"][0]["style_name"], "Pigment Monotype");
                         assert_eq!(history["frequent_techniques"][0], json!({"technique":"monotype","series":2}));
                     }
-                    let mut plan = json!({"album_mood":"Tense","album_portrait":"Alternating marks",
+                    let mut plan = json!({"album_mood":"Tense","album_portrait":"Alternating marks","style_features":"Crisp lines and matte shadows",
                         "style_reason":"Documented printing","style_name":"Monotype","technique":"monotype","style_direction":"Layered ink",
                         "scenes":[tests::fixture_scene("First scene"),tests::fixture_scene("Second scene"),tests::fixture_scene("Third scene")]});
                     if matching { plan["artist_persona"] = json!("Mangaka"); }
@@ -132,7 +137,11 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                 }
                 "scene_review" => {
                     assert_eq!(parts.as_array().unwrap().iter().any(|p| p["type"] == "image_url"), with_cover);
-                    let edits = [3, 1, 2].map(|i| json!({"scene_number":i,"visible_detail":"Spacing between marks","visual_prompt":format!("Scene {i}")}));
+                    let input: Value = serde_json::from_str(parts[1]["text"].as_str().unwrap()).unwrap();
+                    assert_eq!(input["surface"], style.map_or(CUSTOM_SURFACE, |p| p.surface));
+                    assert_eq!(input["visual_direction"], images.influence.direction(with_cover.then_some(&Value::Null)));
+                    let edits = [3, 1, 2].map(|i| json!({"scene_number":i,"visible_detail":"Spacing between marks",
+                        "emotional_reading":"The narrowing gap builds tension.","visual_prompt":format!("Scene {i}")}));
                     json!({"scenes":edits})
                 }
                 "paint" => {
@@ -141,7 +150,9 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                     for i in 1..=3 { assert!(prompt.contains(&format!("\n{i}. "))); }
                     assert!(prompt.contains("Render only scene "));
                     assert!(prompt.contains("Composition: Two figures stand shoulder to shoulder inside a narrow doorway."));
-                    assert!(prompt.contains("Emotional reading: Their shoulders almost touch, making the pause between them feel tentative."));
+                    assert!(prompt.contains("Emotional reading: The narrowing gap builds tension."));
+                    assert!(prompt.contains("Essential visible detail: Spacing between marks"));
+                    assert!(prompt.contains("Required visual features: Crisp lines and matte shadows"));
                     assert!(prompt.contains("Mood: restrained. Light: low side light. Palette: ochre, slate."));
                     assert!(prompt.contains(style.map_or(CUSTOM_SURFACE, |p| p.surface)));
                     assert!(prompt.contains(style.map_or("Layered ink", |p| p.look)));
@@ -155,8 +166,22 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                         1 + usize::from(with_cover)
                     );
                     assert!(parts[parts.len() - 2]["text"].as_str().unwrap().starts_with("B · NEW RENDER"));
+                    let input: Value = serde_json::from_str(parts[0]["text"].as_str().unwrap()).unwrap();
+                    assert_eq!(input["surface"], style.map_or(CUSTOM_SURFACE, |p| p.surface));
+                    assert_eq!(input["visual_direction"], images.influence.direction(with_cover.then_some(&Value::Null)));
+                    assert_eq!(input["visible_detail"], "Spacing between marks");
+                    assert_eq!(input["anchor"], "credits");
+                    assert_eq!(input["target"] == "Revised scene", qualities.last().unwrap() == "high");
+                    if input["target"] == "Scene 1" {
+                        assert_eq!(input["previous_scenes"], json!([]));
+                    }
+                    if images.influence == Influence::Cover && input["target"] == "Scene 3" {
+                        assert_eq!(input["previous_scenes"], json!(["Foreground silhouette", "Foreground silhouette"]));
+                    }
                     let (duplicate, grounded, craft) = reviews.next().expect("review budget exceeded");
                     json!({"near_duplicate":duplicate,"grounded":grounded,"mood_matches":true,"craft_ok":craft,"explicit_violation":!craft,
+                        "new_subject":"Foreground silhouette","style_matches":true,"style_evidence":"Matte shadows",
+                        "visible_musical_detail":"Spacing","repeats_scene":false,
                         "reason":"Visual audit","replacement":"Revised scene"})
                 }
                 _ => panic!("Unexpected stage {stage}"),
@@ -293,7 +318,7 @@ fn manual_style_applies_its_look_and_surface_even_when_the_planner_proposes_anot
 #[test]
 fn automatic_series_keeps_its_commission_through_a_repaint() {
     let ok = (false, true, true);
-    let images = serde_json::from_value(json!({"model":"sunburst","resolution":"4k"})).unwrap();
+    let images = serde_json::from_value(json!({"model":"sunburst","resolution":"4k","influence":"cover"})).unwrap();
     run_styled_case(true, true, &[(true, true, true), ok, ok, ok], 4,
         &["Revised scene", "Scene 2", "Scene 3"], None, resolve_persona(Some("music"), false).unwrap(), images);
 }
@@ -302,4 +327,13 @@ fn automatic_series_keeps_its_commission_through_a_repaint() {
 fn music_matched_artist_uses_the_listeners_preset() {
     run_styled_case(false, false, &[(false, true, true); 3], 3, &["Scene 1", "Scene 2", "Scene 3"],
         preset("urbanphoto"), PersonaChoice::MatchMusic, ImageSettings::default());
+}
+
+#[test]
+fn cover_influence_keeps_manual_material_and_falls_back_when_art_is_missing() {
+    let images = ImageSettings { influence: Influence::Cover, ..Default::default() };
+    for (with_cover, style) in [(true, preset("bauhaus")), (false, None)] {
+        run_styled_case(with_cover, false, &[(false, true, true); 3], 3, &["Scene 1", "Scene 2", "Scene 3"],
+            style, PersonaChoice::MatchMusic, images);
+    }
 }

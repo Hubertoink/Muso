@@ -251,7 +251,7 @@ pub async fn classify_next_image(state: State<'_, AppState>) -> R<Inventory> {
             return inventory(&c);
         };
         (
-            crate::openai_key(&c)?.ok_or("Add an OpenAI API key in Settings.")?,
+            crate::require_openai_key(&c)?,
             id,
             rev,
             source,
@@ -387,7 +387,7 @@ async fn album_axes(state: &AppState, album_id: &str, allow_analysis: bool) -> R
             })).optional().map_err(err)? {
             return Ok(profile);
         }
-        if !allow_analysis {
+        if !allow_analysis || !crate::ai_enabled(&c)? {
             return c.query_row("SELECT energy,abstraction FROM album_image_profiles WHERE album=?1 AND evidence=?2",
                 params![album_id,evidence], |r| Ok(VisualProfile { energy:r.get(0)?, abstraction:r.get(1)?, ..Default::default() }))
                 .optional().map_err(err).map(|cached| cached.unwrap_or_else(|| offline_hint(genre.as_ref(), album.genre.as_deref(), &book)));

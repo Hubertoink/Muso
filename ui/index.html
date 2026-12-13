@@ -344,7 +344,8 @@
         </section>
         <section>
           <h3>OpenAI account <span class="muted">optional</span></h3>
-          <p class="muted">Album articles and Visual Atmospheres use your OpenAI API key. Generating new content uses API billing.</p>
+          <label class="pref-row"><span>Enable AI</span><input id="settingsAiEnabled" type="checkbox" role="switch" aria-describedby="settingsAiHelp" /></label>
+          <p class="muted" id="settingsAiHelp"></p>
           <label class="pref-key"><span>API key</span><input id="keyInput" type="password" aria-label="OpenAI API key" placeholder="Paste API key" spellcheck="false" autocomplete="off" /></label>
           <div class="pref-actions"><button class="openai-keys">Open my OpenAI API keys ↗</button></div>
         </section>
@@ -520,16 +521,41 @@
         <button class="x-button close settings-dismiss" type="button" aria-label="Close ai features"></button>
       </header>
       <div class="modal-scroll">
+        <section class="ai-account">
+          <label class="pref-row"><span>Enable AI</span><input id="aiEnabled" type="checkbox" role="switch" aria-describedby="aiHelp" /></label>
+          <div class="ai-key">
+            <label for="keyInput2">OpenAI API key</label>
+            <input id="keyInput2" type="password" placeholder="Paste API key" spellcheck="false" autocomplete="off" aria-describedby="aiHelp" />
+            <button type="button" class="openai-keys">Open my OpenAI API keys ↗</button>
+          </div>
+          <p class="muted" id="aiHelp" role="status"></p>
+        </section>
+        <section class="visual-direction">
+          <div class="direction-heading">
+            <h3><label for="coverInfluence">Visual direction</label></h3>
+            <output id="directionValue" for="coverInfluence">Research-led</output>
+          </div>
+          <input id="coverInfluence" type="range" min="0" max="4" step="1" value="0" list="directionStops" aria-describedby="directionHelp" />
+          <datalist id="directionStops"><option value="0"></option><option value="1"></option><option value="2"></option><option value="3"></option><option value="4"></option></datalist>
+          <div class="direction-ends" aria-hidden="true"><span>Research</span><span>Album cover</span></div>
+          <div class="direction-preview">
+            <img id="directionCover" alt="" width="50" height="50" hidden />
+            <p class="muted" id="directionHelp"></p>
+          </div>
+          <label class="pref-row"><span>Research the artist and album before generating</span><input id="researchToggle" type="checkbox" role="switch" aria-describedby="researchHelp" /></label>
+          <p class="muted" id="researchHelp">New research can use up to five web searches and creates a missing article. With this off, Muso still uses saved research, articles and track details.</p>
+        </section>
         <section>
           <h3>Visual Atmospheres</h3>
-          <p class="muted">Generating images sends album notes, genre and track details to OpenAI and uses API billing.</p>
+          <p class="muted">Muso sends album notes, genre, track details and available visual references to OpenAI when generating images.</p>
           <label class="pref-row"><span>Show atmospheres during playback</span><input id="atmosToggle" type="checkbox" role="switch" /></label>
           <label class="pref-row"><span>Generate on playback for albums without atmospheres</span><input id="generateOnPlay" type="checkbox" role="switch" /></label>
           <label class="pref-row"><span>Images per album</span><select id="playImageCount" disabled><option>3</option><option>4</option><option>5</option></select></label>
         </section>
         <section>
           <h3>Atmosphere style</h3>
-          <label class="pref-row"><span>Use AI choice as the default atmosphere style</span><input id="autoStyle" type="checkbox" role="switch" /></label>
+          <label class="pref-row"><span>Use AI choice as the default atmosphere style</span><input id="autoStyle" type="checkbox" role="switch" aria-describedby="autoStyleHelp" /></label>
+          <p class="muted" id="autoStyleHelp">Cover-inspired and Cover style use AI choice when artwork is available. A style you pick for an album always takes priority.</p>
           <label class="pref-row"><span>Default artist selection</span><select id="artistPersonas" aria-describedby="artistPersonasHelp">
             <option value="music">Match the music</option><option value="random">Random artist</option><option value="none">No persona</option>
           </select></label>
@@ -548,23 +574,15 @@
             <option value="4k">4K · Ultra HD</option>
           </select></label>
           <p class="muted" id="imageResolutionHelp">4K generates 3840 × 2160 images and costs more per image.</p>
-          <label class="pref-row"><span>Research the artist and album before generating</span><input id="researchToggle" type="checkbox" role="switch" aria-describedby="researchHelp" /></label>
-          <p class="muted" id="researchHelp">New research can use up to five web searches. Muso saves the findings and writes a missing article when generating images with research on. Saved research and articles also guide images when web research is off.</p>
           <label class="pref-row"><span>Allow one automatic repaint per scene</span><input id="repaintToggle" type="checkbox" role="switch" aria-describedby="repaintHelp" /></label>
           <p class="muted" id="repaintHelp">Every image is reviewed. A repaint adds one paid high-quality generation and another review. Scenes that fail the publication criteria are skipped.</p>
-          <details class="pref-details"><summary>How images are generated</summary><p class="muted">AI choice can use the cover to choose a visual style for the series. Scene review compares the plan with the cover and up to six earlier paintings. Each image is generated with the full series plan and checked against the cover and its musical cue. Muso saves the images locally at your selected resolution.</p></details>
+          <details class="pref-details"><summary>How images are generated</summary><p class="muted">The planner studies the artwork and album details, then designs original scenes. Without artwork, album evidence leads. Each painting is checked for its musical connection, style, resemblance to the cover and repetition within the series. Moving the slider affects future generations and never starts a request.</p></details>
           <div class="pref-actions"><button id="aiGenerateBtn">Generate for the focused album</button></div>
         </section>
         <section>
           <h3>Genres</h3>
-          <p class="muted">Tidy up your genre tags, merge near-duplicates and let the AI sort albums from broad categories into finer genres. Muso stores the result itself and leaves your files untouched.</p>
+          <p class="muted">Merge or rename tags by hand, or use AI to suggest genres for your albums. You choose whether to write accepted changes to MP3 tags.</p>
           <div class="pref-actions"><button id="openGenres" type="button">Organise genres…</button></div>
-        </section>
-        <section>
-          <h3>OpenAI account <span class="muted">optional</span></h3>
-          <p class="muted">Album articles and Visual Atmospheres use your OpenAI API key. Generating new content uses API billing.</p>
-          <label class="pref-key"><span>API key</span><input id="keyInput2" type="password" aria-label="OpenAI API key" placeholder="Paste API key" spellcheck="false" autocomplete="off" /></label>
-          <div class="pref-actions"><button class="openai-keys">Open my OpenAI API keys ↗</button></div>
         </section>
         <div class="modal-actions"><button class="pill close">Done</button></div>
       </div>

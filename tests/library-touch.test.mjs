@@ -12,6 +12,10 @@ beforeEach(async () => {
   const context = await browser.newContext({ viewport: { width: 1200, height: 800 }, hasTouch: true });
   page = await context.newPage();
   await page.addInitScript(() => {
+    if (!sessionStorage.getItem('ai_enabled')) {
+      const configured = sessionStorage.getItem('openai_key') || sessionStorage.getItem('test.envKey') === 'yes';
+      sessionStorage.setItem('ai_enabled', configured ? '1' : '0');
+    }
     const albums = Array.from({ length: 80 }, (_, i) => ({
       id: i.toString(16).padStart(6, '0'), artist: 'Test', title: 'Record ' + i,
     }));
@@ -84,7 +88,8 @@ beforeEach(async () => {
         if (command === 'get_setting') return sessionStorage.getItem(args.key);
         if (command === 'set_setting') return sessionStorage.setItem(args.key, args.value.trim());
         if (command === 'has_environment_key') return sessionStorage.getItem('test.envKey') === 'yes';
-        if (command === 'has_openai_key') return Boolean(sessionStorage.getItem('openai_key')) || sessionStorage.getItem('test.envKey') === 'yes';
+        if (command === 'has_openai_key') return sessionStorage.getItem('ai_enabled') === '1' &&
+          (Boolean(sessionStorage.getItem('openai_key')) || sessionStorage.getItem('test.envKey') === 'yes');
         if (command === 'get_album_note') return sessionStorage.getItem('note.' + args.albumId);
         if (command === 'generate_album_note') {
           sessionStorage.setItem('note.' + args.albumId, 'Saved album article');
@@ -858,6 +863,7 @@ test('choosing among cover editions uses the selected provider without a paid se
 });
 
 test('genre sorting remembers custom instructions, including an empty preference', async () => {
+  await setApiKey('ai', 'fixture-key');
   const field = page.getByLabel('Genre sorting instructions', {exact:false});
   await page.evaluate(() => openGenres({tab:'sort'}));
   assert.match(await field.inputValue(), /Ambient/);
@@ -904,6 +910,7 @@ test('MP3 genre tags are opt-in and apply only when a suggestion is accepted', a
 });
 
 test('genre research shows the uncertain count and uses the lookup total for progress', async () => {
+  await setApiKey('ai', 'fixture-key');
   await page.evaluate(() => {
     window.sortResult = new Promise(resolve => { window.finishSort = resolve; });
     return openGenres({tab:'sort'});
@@ -1099,9 +1106,80 @@ test('a touch tap clears mouse hover while keyboard focus and the next mouse mov
 async function setApiKey(dialog, value) {
   await page.locator('#menuBtn').click();
   await page.locator('[data-action=' + dialog + ']').click();
+  if (value.trim()) await page.locator('#' + dialog).getByRole('switch', { name: 'Enable AI', exact:true }).check();
   await page.locator('#' + dialog + ' input[type=password]').fill(value);
   await page.locator('#' + dialog).getByRole('button', {name:'Done', exact:true}).click();
 }
+
+test('Enable AI and the masked key come first and switching off preserves local features', async () => {
+  await page.setViewportSize({width:390, height:640});
+  const open = async () => {
+    await page.locator('#menuBtn').click();
+    await page.locator('[data-action=ai]').click();
+  };
+  await open();
+  const dialog = page.locator('#ai');
+  const toggle = dialog.getByRole('switch', { name:'Enable AI', exact:true });
+  const key = dialog.getByLabel('OpenAI API key', {exact:true});
+  assert.deepEqual(await dialog.locator('.modal-scroll input').evaluateAll(inputs => inputs.slice(0, 2).map(i => i.id)),
+    ['aiEnabled', 'keyInput2']);
+  assert.equal(await toggle.isChecked(), false);
+  assert.equal(await key.getAttribute('type'), 'password');
+  await toggle.press('Tab');
+  assert.ok(await key.evaluate(input => input === document.activeElement));
+  assert.ok(await key.evaluate(input => input.getBoundingClientRect().bottom < input.closest('.modal-scroll').getBoundingClientRect().bottom));
+  assert.ok(await page.locator('#aiGenerateBtn').isDisabled());
+  await key.fill('fixture-key');
+  await key.press('Tab');
+  assert.equal(await toggle.isChecked(), false);
+  assert.ok(await page.locator('#aiGenerateBtn').isDisabled());
+  await toggle.check();
+  await page.waitForFunction(() => !document.getElementById('aiGenerateBtn').disabled);
+  await page.locator('#generateOnPlay').check();
+  await toggle.uncheck();
+  assert.ok(await page.locator('#generateOnPlay').isDisabled());
+  assert.ok(await page.locator('#atmosToggle').isEnabled());
+  assert.ok(await page.locator('#aiGenerateBtn').isDisabled());
+  await page.evaluate(() => {
+    sessionStorage.setItem('test.envKey', 'yes');
+    sessionStorage.setItem('note.' + focused().id, 'Saved locally');
+  });
+  await page.reload();
+  await page.getByRole('button', {name:'Read album article'}).waitFor();
+  assert.equal(await page.evaluate(() => hasOpenAIKey), false);
+  await open();
+  assert.equal(await toggle.isChecked(), false);
+  assert.equal(await key.inputValue(), 'fixture-key');
+  await page.locator('#openGenres').click();
+  await page.locator('#startSort').waitFor();
+  assert.ok(await page.locator('#startSort').isDisabled());
+  await page.locator('[data-tab=tags]').click();
+  assert.ok(await page.locator('#proposeGenres').isDisabled());
+  assert.ok(await page.locator('#addGenre').isEnabled());
+  await page.locator('#genresBack').click();
+  await open();
+  await toggle.check();
+  assert.ok(await page.locator('#generateOnPlay').isEnabled());
+  assert.ok(await page.locator('#generateOnPlay').isChecked());
+  assert.ok(await page.locator('#aiGenerateBtn').isEnabled());
+});
+
+test('disabled AI blocks playback generation and redirects manual generation to the switch', async () => {
+  await page.evaluate(() => {
+    sessionStorage.setItem('ai_enabled', '0');
+    sessionStorage.setItem('test.envKey', 'yes');
+    localStorage.setItem('muso.generateOnPlay', '1');
+  });
+  await page.reload();
+  await page.locator('#crate .sleeve[data-index="20"]').click();
+  await page.locator('#alTrack button').waitFor();
+  await page.evaluate(() => window.emitPlayback('track-started', state.playing.playbackId));
+  await page.locator('#albumMenuBtn').click();
+  await page.locator('#genBtn').click();
+  await page.locator('#aiEnabled').waitFor();
+  assert.ok(await page.locator('#aiEnabled').evaluate(el => el === document.activeElement));
+  assert.equal(await page.evaluate(() => window.generationRequests), undefined);
+});
 
 test('the write action follows the saved key and existing articles remain readable and deletable without it', async () => {
   const write = page.getByRole('button', { name: 'Write album article with AI' });
@@ -1127,7 +1205,10 @@ test('the write action follows the saved key and existing articles remain readab
 });
 
 test('an environment key enables the write action at startup and after the saved key is removed', async () => {
-  await page.evaluate(() => sessionStorage.setItem('test.envKey', 'yes'));
+  await page.evaluate(() => {
+    sessionStorage.setItem('test.envKey', 'yes');
+    sessionStorage.removeItem('ai_enabled');
+  });
   await page.reload();
   const write = page.getByRole('button', { name: 'Write album article with AI' });
   await write.waitFor();
@@ -1745,8 +1826,8 @@ test('automatic painting is opt-in, persists its count and checks only once per 
   assert.ok(await page.locator('#playImageCount').isDisabled());
   assert.equal(await page.locator('#repaintToggle').isChecked(), false);
   assert.equal(await page.locator('#artistPersonas').inputValue(), 'music');
+  await setApiKey('ai', 'fixture-key');
   await page.evaluate(() => {
-    sessionStorage.setItem('test.envKey', 'yes');
     document.querySelector('#generateOnPlay').click();
     document.querySelector('#repaintToggle').click();
     const select = document.querySelector('#playImageCount');
@@ -1757,6 +1838,7 @@ test('automatic painting is opt-in, persists its count and checks only once per 
   await page.locator('[data-action="ai"]').tap();
   await page.locator('#imageModel').selectOption('sunburst');
   await page.locator('#imageResolution').selectOption('4k');
+  await page.locator('#coverInfluence').press('ArrowRight');
   await page.reload();
   await page.locator('#crate .sleeve[data-index="20"]').waitFor();
   assert.equal(await page.locator('#playImageCount').inputValue(), '5');
@@ -1774,12 +1856,12 @@ test('automatic painting is opt-in, persists its count and checks only once per 
   assert.equal(calls[0].count, 5);
   assert.equal(calls[0].allowRepaint, true);
   assert.equal(calls[0].artistPersona, 'music');
-  assert.deepEqual(calls[0].imageSettings, {model:'sunburst', resolution:'4k'});
+  assert.deepEqual(calls[0].imageSettings, {model:'sunburst', resolution:'4k', influence:'accent'});
 });
 
 test('image settings have touch-sized selectors and apply to manual generation', async () => {
   await page.setViewportSize({ width: 390, height: 700 });
-  await page.evaluate(() => sessionStorage.setItem('test.envKey', 'yes'));
+  await setApiKey('ai', 'fixture-key');
   await page.locator('#menuBtn').tap();
   await page.locator('[data-action="ai"]').tap();
   const model = page.getByRole('combobox', {name:'Image model', exact:true});
@@ -1794,13 +1876,55 @@ test('image settings have touch-sized selectors and apply to manual generation',
   await page.locator('#aiGenerateBtn').tap();
   await page.waitForFunction(() => window.generationRequests?.length === 1);
   assert.deepEqual(await page.evaluate(() => window.generationRequests[0].imageSettings),
-    {model:'flare', resolution:'4k'});
+    {model:'flare', resolution:'4k', influence:'research'});
+});
+
+test('visual direction follows the cover, preserves explicit styles and never turns on web research', async () => {
+  await page.setViewportSize({width:390,height:700});
+  await setApiKey('ai', 'fixture-key');
+  const open = async () => {
+    await page.locator('#menuBtn').click();
+    await page.locator('[data-action=ai]').click();
+  };
+  await open();
+  const slider = page.getByRole('slider', {name:'Visual direction', exact:true});
+  assert.equal(await slider.inputValue(), '0');
+  const bounds = await slider.boundingBox();
+  assert.ok(bounds.height >= 44 && bounds.x + bounds.width <= 390);
+  for (const label of ['Cover accents', 'Balanced', 'Cover-inspired', 'Cover style']) {
+    await slider.press('ArrowRight');
+    assert.equal(await slider.getAttribute('aria-valuetext'), label);
+  }
+  assert.match(await page.locator('#directionHelp').textContent(), /no cover/);
+  assert.equal(await page.locator('#aiStyle').textContent(), 'Default · Cinematic');
+  await page.evaluate(() => { focused().art = true; showStyle(focused().id); });
+  assert.equal(await page.locator('#aiStyle').textContent(), 'Default · Cover style');
+  assert.equal(await page.locator('#researchToggle').isChecked(), false);
+  assert.equal(await page.evaluate(() => window.generationRequests), undefined);
+  await page.locator('#aiGenerateBtn').click();
+  await page.waitForFunction(() => window.generationRequests?.length === 1);
+  const request = await page.evaluate(() => window.generationRequests[0]);
+  assert.equal(request.style, 'auto');
+  assert.equal(request.imageSettings.influence, 'cover');
+  assert.equal(request.research, false);
+  await page.evaluate(() => localStorage.setItem('muso.style.' + focused().id, 'pixelart'));
+  await page.reload();
+  await page.locator('#crate .sleeve[data-index="20"]').waitFor();
+  await page.evaluate(() => { focused().art = true; });
+  await open();
+  assert.equal(await slider.inputValue(), '4');
+  assert.equal(await page.locator('#aiStyle').textContent(), 'Pixel Art');
+  assert.match(await page.locator('#directionHelp').textContent(), /Pixel Art/);
+  await page.locator('#aiGenerateBtn').click();
+  await page.waitForFunction(() => window.generationRequests?.length === 1);
+  assert.equal(await page.evaluate(() => window.generationRequests[0].style), 'pixelart');
 });
 
 test('AI style is a default that an album can override, remember and restore', async () => {
   await page.evaluate(() => {
     localStorage.setItem('muso.autoStyle', '1');
     sessionStorage.setItem('test.envKey', 'yes');
+    sessionStorage.setItem('ai_enabled', '1');
   });
   await page.reload();
   await page.locator('#crate .sleeve[data-index="20"]').waitFor();
@@ -2062,6 +2186,7 @@ test('artist portraits commission the selected persona per album and preserve th
   await gallery.getByRole('button', {name: 'Use this artist'}).click();
   await page.evaluate(() => {
     sessionStorage.setItem('test.envKey', 'yes');
+    sessionStorage.setItem('ai_enabled', '1');
     localStorage.setItem('muso.style.' + focused().id, 'pixelart');
   });
   await page.reload();

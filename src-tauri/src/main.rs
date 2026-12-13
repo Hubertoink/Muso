@@ -120,7 +120,7 @@ async fn upgrade_cover(app: AppHandle, state: State<'_, AppState>, album_id: Str
             }
         }
         Step::Research => {
-            let key = openai_key(&*state.db.lock().map_err(err)?)?.ok_or("Add an OpenAI API key in Settings first.")?;
+            let key = require_openai_key(&*state.db.lock().map_err(err)?)?;
             progress("OpenAI", "Researching the release with OpenAI…".into());
             let tracks = db::tracks(&*state.db.lock().map_err(err)?, &album.id).map_err(err)?;
             let Some(identity) = ai::research_cover_identity(&key, &album, &tracks).await? else { return Ok(Outcome::NoMatch) };
@@ -168,9 +168,55 @@ fn environment_key() -> Option<String> {
     std::env::var("OPENAI_API_KEY").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
 
-fn openai_key(conn: &rusqlite::Connection) -> R<Option<String>> {
+fn configured_key(conn: &rusqlite::Connection) -> R<Option<String>> {
     let saved = db::get_setting(conn, "openai_key").map_err(err)?;
     Ok(saved.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()).or_else(environment_key))
+}
+
+// On upgrade preserve existing setups. Once initialised, editing the key never flips the switch.
+fn init_ai_preference(conn: &rusqlite::Connection) -> R<bool> {
+    if let Some(value) = db::get_setting(conn, "ai_enabled").map_err(err)? {
+        return Ok(value == "1");
+    }
+    let enabled = configured_key(conn)?.is_some();
+    db::set_setting(conn, "ai_enabled", if enabled { "1" } else { "0" }).map_err(err)?;
+    Ok(enabled)
+}
+
+fn ai_enabled(conn: &rusqlite::Connection) -> R<bool> {
+    Ok(db::get_setting(conn, "ai_enabled").map_err(err)?.as_deref() == Some("1"))
+}
+
+fn openai_key(conn: &rusqlite::Connection) -> R<Option<String>> {
+    if !ai_enabled(conn)? { return Ok(None); }
+    configured_key(conn)
+}
+
+fn require_openai_key(conn: &rusqlite::Connection) -> R<String> {
+    if !ai_enabled(conn)? { return Err(ai::DISABLED.into()); }
+    configured_key(conn)?.ok_or_else(|| "Add an OpenAI API key in AI Features first.".into())
+}
+
+#[test]
+fn ai_preference_preserves_configured_keys_and_explicit_opt_out() {
+    let c = db::open(std::path::Path::new(":memory:")).unwrap();
+    assert_eq!(init_ai_preference(&c).unwrap(), environment_key().is_some());
+    c.execute("DELETE FROM settings WHERE key='ai_enabled'", []).unwrap();
+    db::set_setting(&c, "openai_key", "saved").unwrap();
+    assert!(init_ai_preference(&c).unwrap());
+    assert_eq!(require_openai_key(&c).unwrap(), "saved");
+
+    db::set_setting(&c, "ai_enabled", "0").unwrap();
+    assert!(!init_ai_preference(&c).unwrap());
+    assert!(openai_key(&c).unwrap().is_none());
+    assert_eq!(require_openai_key(&c).unwrap_err(), ai::DISABLED);
+    assert_eq!(db::get_setting(&c, "openai_key").unwrap().as_deref(), Some("saved"));
+    db::set_setting(&c, "openai_key", "").unwrap();
+    assert!(openai_key(&c).unwrap().is_none());
+    db::set_setting(&c, "openai_key", "replacement").unwrap();
+    assert!(!init_ai_preference(&c).unwrap());
+    db::set_setting(&c, "ai_enabled", "1").unwrap();
+    assert_eq!(require_openai_key(&c).unwrap(), "replacement");
 }
 
 #[tauri::command]
@@ -205,7 +251,7 @@ async fn generate_album_note(app: AppHandle, state: State<'_, AppState>, album_i
         }
         (db::album(&c,&album_id).map_err(err)?.ok_or("Album not found")?,
          db::tracks(&c,&album_id).map_err(err)?,
-         openai_key(&c)?.ok_or("Add an OpenAI API key in Settings first.")?)
+         require_openai_key(&c)?)
     };
     let progress = |stage: &str| {
         let _ = app.emit("article-progress", (&album_id, stage));
@@ -392,8 +438,13 @@ fn get_setting(state: State<'_, AppState>, key: String) -> R<Option<String>> {
 
 #[tauri::command]
 fn set_setting(app: AppHandle, state: State<'_, AppState>, key: String, value: String) -> R<()> {
-    db::set_setting(&*state.db.lock().map_err(err)?, &key, value.trim()).map_err(err)?;
-    if key == "openai_key" && !value.trim().is_empty() { genres::artwork::wake(app); }
+    let conn = state.db.lock().map_err(err)?;
+    let value = value.trim();
+    db::set_setting(&conn, &key, value).map_err(err)?;
+    if key == "ai_enabled" { ai::set_enabled(value == "1"); }
+    if matches!(key.as_str(), "openai_key" | "ai_enabled") && openai_key(&conn)?.is_some() {
+        genres::artwork::wake(app);
+    }
     Ok(())
 }
 
@@ -495,7 +546,7 @@ async fn generate_atmospheres(app: AppHandle, state: State<'_, AppState>, album_
     let (key, album, tracks, references, shared_key) = {
         let conn = state.db.lock().map_err(err)?;
         if only_if_empty && db::has_atmospheres(&conn, &album_id).map_err(err)? { return Ok(Vec::new()); }
-        let key = openai_key(&conn)?.ok_or("No OpenAI API key set")?;
+        let key = require_openai_key(&conn)?;
         let album = db::album(&conn, &album_id).map_err(err)?.ok_or("Album not found")?;
         let tracks = db::tracks(&conn, &album_id).map_err(err)?;
         let references = visual_context::References::load(&conn, &album).map_err(err)?;
@@ -639,6 +690,7 @@ fn main() {
             app.manage(desktop_control::Pending::default());
             let db_path = data_dir.join("muso.db");
             let mut conn = db::open(&db_path)?;
+            ai::set_enabled(init_ai_preference(&conn)?);
             if let Err(e) = paintings::rename_legacy(&mut conn, &data_dir) {
                 eprintln!("Could not rename saved paintings: {e}");
             }

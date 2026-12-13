@@ -137,6 +137,8 @@ async fn drain(app: &AppHandle) -> R<()> {
             (id, genre, key)
         };
         let result = crate::ai::genre_illustration(&key, &genre).await;
+        // Leave an interrupted job pending until the next time AI is enabled.
+        if matches!(&result, Err(e) if e == crate::ai::DISABLED) { return Ok(()); }
         let status = if result.is_ok() { "ready" } else { "failed" };
         if let Err(e) = &result {
             eprintln!("Genre illustration for {}: {e}", genre.name);
@@ -159,9 +161,7 @@ async fn drain(app: &AppHandle) -> R<()> {
 #[tauri::command]
 pub fn retry_genre_illustration(app: AppHandle, state: State<'_, AppState>, id: i64) -> R<()> {
     let c = state.db.lock().map_err(err)?;
-    if crate::openai_key(&c)?.is_none() {
-        return Err("Add an OpenAI API key in Settings first.".into());
-    }
+    crate::require_openai_key(&c)?;
     c.execute("UPDATE genre_artwork SET failed=0 WHERE id=?1 AND failed=1 AND image IS NULL", [id])
         .map_err(err)?;
     drop(c);

@@ -1,5 +1,75 @@
 use super::*;
 
+// Keep even declined examples for inspection, outside the user's published paintings.
+pub(super) fn save_trial_plan(dir: &Path, plan: &ScenePlan) -> Result<(), String> {
+    if dir.join("started").is_file() {
+        std::fs::write(dir.join("plan.json"), serde_json::to_vec_pretty(plan).map_err(crate::err)?).map_err(crate::err)?;
+    }
+    Ok(())
+}
+
+pub(super) fn save_trial_scene(dir: &Path, n: usize, img: &DynamicImage, review: &ImageReview, prompt: &str) -> Result<(), String> {
+    if dir.join("started").is_file() {
+        crate::scanner::save_jpeg(img, img.width(), &dir.join(format!("scene-{n}.jpg"))).map_err(crate::err)?;
+        std::fs::write(dir.join(format!("scene-{n}.json")), serde_json::to_vec_pretty(
+            &json!({"review":review,"accepted":review.score(true)>0,"prompt":prompt})).map_err(crate::err)?).map_err(crate::err)?;
+    }
+    Ok(())
+}
+
+// Two separate, opt-in stages. Keep the library read-only and never rerun a paid series on retry.
+#[test]
+#[ignore = "paid cover trial, one MUSO_TRIAL_ALBUM at a time"]
+fn live_cover_trial() -> Result<(), String> {
+    let id = std::env::var("MUSO_TRIAL_ALBUM").map_err(crate::err)?;
+    let stage = std::env::var("MUSO_TRIAL_STAGE").map_err(crate::err)?;
+    let data = std::path::PathBuf::from(std::env::var("APPDATA").unwrap()).join("app.muso.player");
+    let db = rusqlite::Connection::open_with_flags(data.join("muso.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(crate::err)?;
+    crate::db::attach_album_view(&db).map_err(crate::err)?;
+    if crate::db::get_setting(&db, "ai_enabled").map_err(crate::err)?.as_deref() == Some("0") {
+        return Err(crate::ai::DISABLED.into());
+    }
+    let key = crate::configured_key(&db)?.ok_or("Missing API key")?;
+    let album = crate::db::album(&db, &id).map_err(crate::err)?.ok_or("Unknown album")?;
+    let tracks = crate::db::tracks(&db, &id).map_err(crate::err)?;
+    let book = crate::genres::Book::load(&db).map_err(crate::err)?;
+    let genre = crate::genres::Library::load(&db).map_err(crate::err)?.assigned(&book, &id);
+    let parent_genre = genre.as_ref().and_then(|a| a.genre.as_ref())
+        .and_then(|name| book.genres.iter().find(|g| g.name.eq_ignore_ascii_case(name)))
+        .and_then(|g| g.parent.clone());
+    let mut context = AlbumContext { genre, parent_genre,
+        article: crate::db::note(&db, &id).map_err(crate::err)?, ..Default::default() };
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../output/Cover-Trial").join(&id);
+    std::fs::create_dir_all(&out).map_err(crate::err)?;
+    let cover = album.cover_file.clone().unwrap_or_else(|| format!("{id}.jpg"));
+    let art = data.join("art").join(&cover);
+    let preview = image::open(&art).map_err(crate::err)?.thumbnail(640, 640);
+    let brief = out.join("research.txt");
+    if stage == "research" {
+        if brief.exists() { return Ok(()); }
+        std::fs::copy(&art, out.join("cover.jpg")).map_err(crate::err)?;
+        context.research = tauri::async_runtime::block_on(research_album(&key, &album, &tracks, &context))?;
+        return std::fs::write(brief, &context.research).map_err(crate::err);
+    }
+    if stage != "paint" { return Err("Choose research or paint.".into()); }
+    context.research = std::fs::read_to_string(brief).map_err(crate::err)?;
+    let refs = VisualInputs { cover: Some(image_part(&preview)?),
+        style_history: crate::style_history::StyleHistory::load(&db).map_err(crate::err)?, ..Default::default() };
+    let evidence = album_evidence(&album, &tracks, &context);
+    let api = AtmosphereApi {
+        client: reqwest::Client::builder().timeout(Duration::from_secs(300)).build().map_err(crate::err)?,
+        key: &key, base: API, images: serde_json::from_value(json!({"influence":"cover"})).map_err(crate::err)?,
+    };
+    std::fs::File::create_new(out.join("started")).map_err(crate::err)?;
+    tauri::async_runtime::block_on(generate_set(&api, &album.title, &evidence, &refs, &out, None, 3,
+        false, PersonaChoice::MatchMusic, |step, msg| eprintln!("[{step}] {msg}"),
+        |files, style, _, prompt| {
+            std::fs::write(out.join(format!("accepted-{}.txt", files.len())), format!("{style}\n{prompt}")).map_err(crate::err)
+        }))?;
+    Ok(())
+}
+
 #[test]
 #[ignore = "live OpenAI run"]
 fn live_three_albums() {

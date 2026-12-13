@@ -1,4 +1,4 @@
-function createGenres({ invoke, listen, toast, lookup, records, coverUrl, blankColor, onState, back }) {
+function createGenres({ invoke, listen, toast, lookup, records, coverUrl, blankColor, onState, back, canUseAI }) {
   const el = id => document.getElementById(id);
   const page = el('genresPage'), board = el('genreBoard');
   const UNSORTED = 'Unsorted';
@@ -497,12 +497,12 @@ function createGenres({ invoke, listen, toast, lookup, records, coverUrl, blankC
     }));
     const ids = chosenIds(m);
     const requests = Math.ceil(ids.length / 25);
-    el('sortEstimate').textContent = ids.length
+    el('sortEstimate').textContent = !canUseAI() ? 'Enable AI and add a key in AI Features to sort albums.' : ids.length
       ? `${ids.length} albums · ${requests} AI request${requests === 1 ? '' : 's'}` + (el('sortResearch').checked ? ' · one additional web search per uncertain album. Above 50, Muso asks first.' : '')
       : 'Choose at least one genre.';
-    el('startSort').disabled = sorting || !ids.length;
+    el('startSort').disabled = !canUseAI() || sorting || !ids.length;
     instructions.readOnly = sorting;
-    el('sortResearch').disabled = sorting;
+    el('sortResearch').disabled = !canUseAI() || sorting;
   }
   const chosenIds = (m = buckets()) => [...selected].flatMap(n => m.get(n) || []);
   el('sortResearch').addEventListener('change', renderSort);
@@ -633,6 +633,7 @@ function createGenres({ invoke, listen, toast, lookup, records, coverUrl, blankC
   /* ---------------- page ---------------- */
 
   async function open(opts = {}) {
+    el('proposeGenres').disabled = !canUseAI();
     page.classList.remove('hidden');
     el('genresBack').focus({ preventScroll: true });
     try {

@@ -440,13 +440,29 @@ let lastCaption = -1;
 let noteTimer, noteRequest = 0, visibleNote = null;
 const pendingArticles = new Map();
 let articleAlbum;
-let hasOpenAIKey = false;
+let aiEnabled = false, hasOpenAIKey = false;
 let keyRequest = 0;
 async function refreshKeyAvailability() {
   const request = ++keyRequest;
-  const available = await invoke('has_openai_key');
+  const [enabled, available] = await Promise.all([
+    invoke('get_setting', { key: 'ai_enabled' }), invoke('has_openai_key'),
+  ]);
   if (request !== keyRequest) return;
-  hasOpenAIKey = available;
+  aiEnabled = enabled === '1';
+  hasOpenAIKey = aiEnabled && available;
+  $('aiEnabled').checked = $('settingsAiEnabled').checked = aiEnabled;
+  $('aiHelp').textContent = $('settingsAiHelp').textContent = !aiEnabled
+    ? 'AI is off. Saved images and articles stay available. OpenAI charges apply when enabled.'
+    : hasOpenAIKey ? 'AI features use your OpenAI account. API charges apply.'
+    : 'Add an OpenAI API key to use AI features. API charges apply.';
+  for (const id of ['generateOnPlay', 'coverInfluence', 'imageModel', 'imageResolution', 'researchToggle', 'repaintToggle']) {
+    $(id).disabled = !aiEnabled;
+  }
+  playImageCount.disabled = !aiEnabled || !generateOnPlay.checked;
+  $('aiGenerateBtn').disabled = !hasOpenAIKey || !(state.viewAlbum || focused());
+  $('retryGenreArt').disabled = !hasOpenAIKey;
+  $('imageOnline').disabled = !hasOpenAIKey || !$('imageMatch').checked;
+  if (!aiEnabled && classifying) stopClassification = true;
   show($('rewriteArticle'), hasOpenAIKey);
   if (visibleNote) renderNote();
 }
@@ -947,6 +963,7 @@ function applyGenreState(s) {
 }
 const genresView = createGenres({
   invoke, listen, toast, coverUrl, blankColor,
+  canUseAI: () => hasOpenAIKey,
   lookup: id => albumsById.get(id),
   records: () => titleAlbums,
   onState: applyGenreState,
@@ -1235,12 +1252,24 @@ async function renderFolders(list) {
   }
 }
 async function loadKey() {
-  const key = (await invoke('get_setting', { key: 'openai_key' })) || '';
-  const fromEnvironment = await invoke('has_environment_key');
+  const [key, fromEnvironment] = await Promise.all([
+    invoke('get_setting', { key: 'openai_key' }), invoke('has_environment_key'), refreshKeyAvailability(),
+  ]);
   for (const input of [$('keyInput'), $('keyInput2')]) {
-    input.value = key;
-    input.placeholder = fromEnvironment ? 'Using OPENAI_API_KEY from this computer' : 'Paste API key';
+    input.value = key || '';
+    input.placeholder = fromEnvironment ? 'OPENAI_API_KEY available on this computer' : 'Paste API key';
   }
+}
+for (const toggle of [$('aiEnabled'), $('settingsAiEnabled')]) {
+  toggle.addEventListener('change', async () => {
+    try {
+      await invoke('set_setting', { key: 'ai_enabled', value: toggle.checked ? '1' : '0' });
+      await refreshKeyAvailability();
+    } catch (error) {
+      toggle.checked = aiEnabled;
+      toast(String(error));
+    }
+  });
 }
 async function saveKey(e) {
   const value = e.target.value.trim();
@@ -1395,6 +1424,7 @@ function applyCover(id, file) {
       show(el);
     }
   }
+  if (updated.has(styleAlbum)) showStyle(styleAlbum);
 }
 
 function confirmCover(album, title, text, action, choices = []) {
@@ -1617,8 +1647,42 @@ function albumStyleOverride(id) {
   const saved = localStorage.getItem('muso.style.' + id);
   return Object.hasOwn(styleNames, saved) ? saved : '';
 }
+const influenceSlider = $('coverInfluence');
+const directions = [
+  ['research', 'Research-led', 'Album and track details lead. The cover can add a subtle accent.'],
+  ['accent', 'Cover accents', 'The music leads. One feature of the cover, such as a colour contrast, ties the scenes together.'],
+  ['balanced', 'Balanced', 'The cover and the music shape the look together. Album details guide each new scene.'],
+  ['inspired', 'Cover-inspired', 'The images borrow the cover’s technique, colours and sense of space. The music guides the subject.'],
+  ['cover', 'Cover style', 'Muso derives the style from the cover’s materials, light and colours. Album details inspire new scenes.'],
+];
+const savedDirection = localStorage.getItem('muso.coverInfluence');
+influenceSlider.value = Math.max(0, directions.findIndex(([key]) => key === savedDirection));
+function coverDefault(id) {
+  return influenceSlider.valueAsNumber >= 3 && Boolean(albumsById.get(id)?.art);
+}
+function showDirection(id) {
+  const album = albumsById.get(id);
+  const [key, label, detail] = directions[influenceSlider.valueAsNumber];
+  $('directionValue').value = label;
+  influenceSlider.setAttribute('aria-valuetext', label);
+  const preview = $('directionCover');
+  preview.hidden = !album?.art;
+  if (album?.art) {
+    const url = coverUrl(album, 'thumb');
+    if (preview.getAttribute('src') !== url) preview.src = url;
+  } else preview.removeAttribute('src');
+  const override = styleNames[albumStyleOverride(id)];
+  $('directionHelp').textContent = detail + (album && !album.art && key !== 'research'
+    ? ' This album has no cover, so Muso will use album and track details.'
+    : override && key !== 'research' ? ' Your ' + override + ' preset keeps its technique and surface.' : '');
+}
+$('directionCover').addEventListener('error', () => { $('directionCover').hidden = true; });
+influenceSlider.addEventListener('input', () => {
+  localStorage.setItem('muso.coverInfluence', directions[influenceSlider.valueAsNumber][0]);
+  showStyle((state.viewAlbum || focused())?.id);
+});
 function albumStyle(id) {
-  return albumStyleOverride(id) || ($('autoStyle').checked ? 'auto' : 'cinematic');
+  return albumStyleOverride(id) || ($('autoStyle').checked || coverDefault(id) ? 'auto' : 'cinematic');
 }
 let styleAlbum;
 const stylePicker = $('stylePicker');
@@ -1677,7 +1741,9 @@ async function showStyle(id) {
   if (personaPicker.open && styleAlbum !== id) personaCrate.close();
   styleAlbum = id;
   showPersona(id);
+  showDirection(id);
   const aiDefault = $('autoStyle').checked;
+  const fromCover = coverDefault(id);
   const style = albumStyle(id);
   const override = albumStyleOverride(id);
   function display(defaultLabel) {
@@ -1687,11 +1753,13 @@ async function showStyle(id) {
       trigger.textContent = styleNames[override] || defaultLabel;
     }
   }
-  display(aiDefault ? 'Default · AI choice' : 'Default · Cinematic');
-  $('genLabel').textContent = style === 'auto' ? 'Generate with AI style' : 'Generate ' + styleNames[style] + ' images';
-  if (aiDefault && id) {
+  display(fromCover ? 'Default · ' + directions[influenceSlider.valueAsNumber][1] : aiDefault ? 'Default · AI choice' : 'Default · Cinematic');
+  $('genLabel').textContent = style === 'auto'
+    ? (fromCover ? 'Generate from cover style' : 'Generate with AI style')
+    : 'Generate ' + styleNames[style] + ' images';
+  if (aiDefault && !fromCover && id) {
     const name = await invoke('get_setting', { key: 'atmos_auto_style.' + id });
-    if (name && styleAlbum === id && $('autoStyle').checked && override === albumStyleOverride(id)) {
+    if (name && styleAlbum === id && $('autoStyle').checked && !coverDefault(id) && override === albumStyleOverride(id)) {
       display('AI choice · ' + name);
     }
   }
@@ -1728,10 +1796,9 @@ const generateOnPlay = $('generateOnPlay'), playImageCount = $('playImageCount')
 generateOnPlay.checked = localStorage.getItem('muso.generateOnPlay') === '1';
 const savedCount = localStorage.getItem('muso.playImageCount');
 playImageCount.value = ['3', '4', '5'].includes(savedCount) ? savedCount : '3';
-playImageCount.disabled = !generateOnPlay.checked;
 generateOnPlay.addEventListener('change', () => {
   localStorage.setItem('muso.generateOnPlay', generateOnPlay.checked ? '1' : '0');
-  playImageCount.disabled = !generateOnPlay.checked;
+  playImageCount.disabled = !aiEnabled || !generateOnPlay.checked;
 });
 playImageCount.addEventListener('change', () => localStorage.setItem('muso.playImageCount', playImageCount.value));
 for (const select of [$('imageModel'), $('imageResolution')]) {
@@ -1800,7 +1867,6 @@ imageMix.onchange = () => {
 };
 $('imageMatch').checked = localStorage.getItem('muso.imageMatch') === '1';
 $('imageOnline').checked = localStorage.getItem('muso.imageOnline') === '1';
-$('imageOnline').disabled = !$('imageMatch').checked;
 function refreshPersonalPlayback() {
   personalSets.clear();
   syncTv(true);
@@ -1823,9 +1889,10 @@ function renderImageFolders(info) {
   $('imageClassify').textContent = classifying
     ? (stopClassification ? 'Stopping…' : 'Stop after current image')
     : (info.pending ? 'Classify ' + info.pending + (info.pending === 1 ? ' image' : ' images') : 'No images awaiting classification');
-  $('imageClassify').disabled = classifying ? stopClassification : imageBusy || !info.pending;
+  $('imageClassify').disabled = classifying ? stopClassification : !hasOpenAIKey || imageBusy || !info.pending;
   $('imageStatus').textContent = info.total + ' images · ' + (info.total - info.pending - info.unreadable) + ' classified'
-    + (info.unreadable ? ' · ' + info.unreadable + ' unreadable' : '');
+    + (info.unreadable ? ' · ' + info.unreadable + ' unreadable' : '')
+    + (!hasOpenAIKey && info.pending ? ' · Enable AI and add a key in AI Features to classify images.' : '');
 }
 async function openImagesDialog() {
   try {
@@ -1853,7 +1920,7 @@ $('imageAdd').onclick = () => changeImageFolders('pick_image_folders');
 $('imageRefresh').onclick = () => changeImageFolders('rescan_image_folders');
 $('imageMatch').onchange = e => {
   localStorage.setItem('muso.imageMatch', e.target.checked ? '1' : '0');
-  $('imageOnline').disabled = !e.target.checked;
+  $('imageOnline').disabled = !hasOpenAIKey || !e.target.checked;
   refreshPersonalPlayback();
 };
 $('imageOnline').onchange = e => {
@@ -1944,7 +2011,7 @@ async function albumPaintingSeries(albumId, style, paintings) {
 }
 function personalPictures(albumId) {
   const matching = $('imageMatch').checked && state.playing?.album.id === albumId;
-  const allowAnalysis = matching && $('imageOnline').checked;
+  const allowAnalysis = hasOpenAIKey && matching && $('imageOnline').checked;
   const key = JSON.stringify([albumId, matching, allowAnalysis]);
   if (!personalSets.has(key)) {
     const request = invoke('album_images', {albumId, matching, allowAnalysis}).then(result => {
@@ -3010,7 +3077,8 @@ async function generate(a, automatic = false) {
     await loadKey();
     prepareAi();
     show($('ai'));
-    toast('Add an OpenAI API key first');
+    $('ai').querySelector('.modal-scroll').scrollTop = 0;
+    $(aiEnabled ? 'keyInput2' : 'aiEnabled').focus({ preventScroll: true });
     return;
   }
   if (generating.has(a.id)) return;
@@ -3019,7 +3087,8 @@ async function generate(a, automatic = false) {
   try {
     const files = await invoke('generate_atmospheres', { albumId: a.id, research: researchEnabled(), allowRepaint: repaintEnabled(), style,
       artistPersona: persona,
-      imageSettings: { model: $('imageModel').value, resolution: $('imageResolution').value },
+      imageSettings: { model: $('imageModel').value, resolution: $('imageResolution').value,
+        influence: directions[influenceSlider.valueAsNumber][0] },
       onlyIfEmpty: automatic, count: automatic ? Number(playImageCount.value) : 3 });
     if (!files.length) return;
     paintingReady({ albumId: a.id, style, files });

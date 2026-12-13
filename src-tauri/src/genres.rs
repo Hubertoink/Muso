@@ -500,7 +500,7 @@ pub async fn genre_review(app: AppHandle, accept: Vec<Accept>, reject: Vec<Strin
 pub async fn genre_propose(state: State<'_, AppState>) -> R<crate::ai::GenreProposal> {
     let (key, inv, current) = {
         let c = state.db.lock().map_err(err)?;
-        let key = crate::openai_key(&c)?.ok_or("Add an OpenAI API key in Settings first.")?;
+        let key = crate::require_openai_key(&c)?;
         (key, inventory(&c)?, Book::load(&c).map_err(err)?.genres)
     };
     if inv.tags.is_empty() {
@@ -602,7 +602,7 @@ pub async fn genre_classify(app: AppHandle, state: State<'_, AppState>, album_id
 async fn classify(app: &AppHandle, state: &AppState, album_ids: Vec<String>, research: bool, instructions: &str) -> R<SortResult> {
     let (key, genres, candidates) = {
         let c = state.db.lock().map_err(err)?;
-        let key = crate::openai_key(&c)?.ok_or("Add an OpenAI API key in Settings first.")?;
+        let key = crate::require_openai_key(&c)?;
         let book = Book::load(&c).map_err(err)?;
         if book.genres.is_empty() {
             return Err("Create your genre list first.".into());
@@ -668,6 +668,7 @@ async fn classify(app: &AppHandle, state: &AppState, album_ids: Vec<String>, res
                 let now = store(&c, cand, &v, &genres, true)?;
                 result.suggestions = (result.suggestions + usize::from(now)).saturating_sub(usize::from(before));
             }
+            Err(e) if e == crate::ai::DISABLED => break,
             Err(e) => eprintln!("Genre research for {} failed: {e}", cand.id),
         }
     }
