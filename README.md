@@ -44,7 +44,7 @@ Bundled prints are available offline. When you save a new genre or subgenre with
 
 **Settings → Find better covers** searches MusicBrainz and retrieves front covers from the Cover Art Archive. If the lookup is unavailable, ambiguous or missing artwork, Muso also searches [TheAudioDB](https://www.theaudiodb.com/) by artist and album title. Muso fills missing covers and keeps an upgrade when at least one dimension increases and neither decreases. Covers are cached in Muso at up to 3000 pixels on the longest side. Enable **Also write updated front covers to the album’s MP3 files** to embed each accepted cover in the MP3 tracks during an individual or library-wide cover search. This setting is off by default. Newly retrieved covers carry their source and album link across collection exports and imports.
 
-In an individual album search, choose between plausible editions using their previews and provider credits. If both catalogues come up empty, Muso can offer one paid OpenAI web search using your configured API key. It sends the artist, title, year and up to twelve track titles to identify the release using artist and label discographies, then checks both catalogues as needed. You confirm the match before applying it. Library-wide searches skip ambiguous editions and use only the free catalogues.
+In an individual album search, choose between plausible editions using their previews and provider credits. If both catalogues come up empty, Muso can offer one paid web search with GPT-6.2 Sol using your configured API key. It sends the artist, title, year and up to twelve track titles to identify the release using artist and label discographies, then checks both catalogues as needed. You confirm the match before applying it. Library-wide searches skip ambiguous editions and use only the free catalogues.
 
 **AI Features → Enable AI** controls all OpenAI requests on this device. Paste a project key in **OpenAI API key** or use the `OPENAI_API_KEY` environment variable. **Open my OpenAI API keys** opens the OpenAI Platform in your browser. The same switch and key are available in **Settings**. OpenAI API charges apply.
 
@@ -152,7 +152,9 @@ src-tauri/src/
   db.rs              SQLite schema + queries (folders, albums, tracks, atmospheres, settings)
   scanner.rs         Incremental recursive scan (mtime based), tags via lofty, artwork → JPEG cache
   audio.rs           Dedicated audio thread (rodio + symphonia), emits track-ended
-  ai.rs              OpenAI: GPT-6.1 Terra researches, GPT-6.2 Sol writes, plans and reviews, GPT Image 2.6 Flare or Sunburst paints
+  ai.rs              GPT-6.2 Sol suggests genres, identifies releases for cover searches, writes articles, plans and reviews scenes
+                     GPT-6.1 Terra researches albums and creates album profiles, GPT-6 Luna classifies personal images
+                     GPT Image 2.6 Flare or Sunburst paints
 ```
 
 The crate only renders about 19 sleeves around the focused record, so scrolling stays smooth with more than 10,000 albums.
