@@ -38,6 +38,8 @@ The **•••** menu in the article footer lets you delete the saved text or c
 
 Supported formats are FLAC, MP3, AAC/M4A (including ALAC), OGG Vorbis, WAV and AIFF. Artwork comes from embedded covers first, then from `cover`, `folder` or `front` images in the album folder.
 
+**Suggest genres with AI** uses GPT-6.2 Sol to organise file tags. **Sort albums** sends up to 25 albums per request to GPT-6 Luna. If you enable web research, GPT-6.1 Terra checks uncertain matches with one search per album. Each stage runs up to five requests at a time. **Stop** prevents new requests and lets active ones finish. You can review saved suggestions even if you stop early.
+
 In **Genre** order, click the current genre to open its subgenres in the row above the albums. The cover-stack button opens an illustrated genre browser. In the player, **Album ⋯ → Genre** opens the same cards to assign a genre. Swipe, scroll or use the arrow keys to flip through the abstract black-and-white prints.
 
 Bundled prints are available offline. When you save a new genre or subgenre with AI enabled and an OpenAI API key configured, Muso requests one custom abstract illustration using its name and parent. This uses your OpenAI API billing. The genre is available immediately and its finished illustration is stored on this computer.
@@ -153,7 +155,8 @@ src-tauri/src/
   scanner.rs         Incremental recursive scan (mtime based), tags via lofty, artwork → JPEG cache
   audio.rs           Dedicated audio thread (rodio + symphonia), emits track-ended
   ai.rs              GPT-6.2 Sol suggests genres, identifies releases for cover searches, writes articles, plans and reviews scenes
-                     GPT-6.1 Terra researches albums and creates album profiles, GPT-6 Luna classifies personal images
+                     GPT-6.1 Terra researches albums and uncertain genres and creates album profiles
+                     GPT-6 Luna sorts albums by genre and classifies personal images
                      GPT Image 2.6 Flare or Sunburst paints
 ```
 

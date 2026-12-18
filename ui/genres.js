@@ -269,7 +269,7 @@ function createGenres({ invoke, listen, toast, lookup, records, coverUrl, blankC
 
   const pop = el('genrePop');
   let popUid = null;
-  function openPop(id) {
+  function openPop(id, scrollTop = 0) {
     if (popUid != null && popUid !== id) commitName();
     const c = card(id);
     if (!c) return;
@@ -294,7 +294,12 @@ function createGenres({ invoke, listen, toast, lookup, records, coverUrl, blankC
       x.className = 'x-button';
       x.ariaDescription = 'Take this tag out of the genre';
       x.setAttribute('aria-label', 'Take ' + tagName(k) + ' out');
-      x.addEventListener('click', () => { animate(() => { takeTag(k); draft.unassigned.add(k); }); markDirty(); openPop(id); });
+      x.addEventListener('click', () => {
+        const offset = el('popTags').scrollTop;
+        animate(() => { takeTag(k); draft.unassigned.add(k); });
+        markDirty();
+        openPop(id, offset);
+      });
       li.append(s, n, x);
       return li;
     }));
@@ -306,12 +311,15 @@ function createGenres({ invoke, listen, toast, lookup, records, coverUrl, blankC
     }
     const chip = board.querySelector(`.tchip[data-uid="${id}"]`);
     pop.classList.remove('hidden');
+    el('popTags').scrollTop = scrollTop;
     if (chip) {
       const r = chip.getBoundingClientRect(), page = el('genresPage').getBoundingClientRect();
       const left = Math.min(Math.max(12, r.left - page.left), page.width - pop.offsetWidth - 12);
       const below = r.bottom - page.top + 8;
       pop.style.left = left + 'px';
-      pop.style.top = (below + pop.offsetHeight > page.height - 12 ? r.top - page.top - pop.offsetHeight - 8 : below) + 'px';
+      const bottomLimit = page.height - pop.offsetHeight - 12;
+      const above = r.top - page.top - pop.offsetHeight - 8;
+      pop.style.top = Math.max(12, below <= bottomLimit ? below : above >= 12 ? above : bottomLimit) + 'px';
       for (const x of board.querySelectorAll('.tchip.open')) x.classList.remove('open');
       chip.classList.add('open');
     }
@@ -454,7 +462,7 @@ function createGenres({ invoke, listen, toast, lookup, records, coverUrl, blankC
   const instructionKey = 'muso.genreInstructions';
   instructions.value = localStorage.getItem(instructionKey) ?? instructions.defaultValue;
   instructions.addEventListener('input', () => localStorage.setItem(instructionKey, instructions.value));
-  let sorting = false;
+  let sorting = false, stopping = false;
   function buckets() {
     const m = new Map();
     for (const a of records()) {
@@ -498,7 +506,8 @@ function createGenres({ invoke, listen, toast, lookup, records, coverUrl, blankC
     const ids = chosenIds(m);
     const requests = Math.ceil(ids.length / 25);
     el('sortEstimate').textContent = !canUseAI() ? 'Enable AI and add a key in AI Features to sort albums.' : ids.length
-      ? `${ids.length} albums · ${requests} AI request${requests === 1 ? '' : 's'}` + (el('sortResearch').checked ? ' · one additional web search per uncertain album. Above 50, Muso asks first.' : '')
+      ? `${ids.length} albums · ${requests} GPT-6 Luna request${requests === 1 ? '' : 's'}` + (requests > 1 ? ` · up to ${Math.min(5, requests)} at a time` : '')
+        + (el('sortResearch').checked ? ' · one GPT-6.1 Terra web search per uncertain album. Above 50, Muso asks first.' : '')
       : 'Choose at least one genre.';
     el('startSort').disabled = !canUseAI() || sorting || !ids.length;
     instructions.readOnly = sorting;
@@ -510,6 +519,8 @@ function createGenres({ invoke, listen, toast, lookup, records, coverUrl, blankC
     const ids = chosenIds();
     if (!ids.length || sorting) return;
     sorting = true;
+    stopping = false;
+    el('cancelSort').disabled = false;
     status('');
     el('cancelSort').classList.remove('hidden');
     el('sortProgress').classList.remove('hidden');
@@ -520,7 +531,8 @@ function createGenres({ invoke, listen, toast, lookup, records, coverUrl, blankC
         albumIds: ids, research: el('sortResearch').checked, instructions: instructions.value.trim(),
       });
       setState(await invoke('genre_state'));
-      if (el('sortResearch').checked) status(`${result.uncertain} uncertain · web lookups attempted: ${result.attempted} of ${result.uncertain}`);
+      if (el('sortResearch').checked) status(`${result.uncertain} uncertain · web lookups attempted: ${result.attempted} of ${result.uncertain}`
+        + (result.failed ? ` · ${result.failed} failed, initial results kept` : ''));
       toast(result.suggestions ? `${result.suggestions} suggestions ready to review` : 'No new genre suggestions.');
       if (result.suggestions) showTab('review');
     } catch (e) { toast(String(e), 6000); }
@@ -532,12 +544,19 @@ function createGenres({ invoke, listen, toast, lookup, records, coverUrl, blankC
       setState(await invoke('genre_state').catch(() => info));
     }
   });
-  el('cancelSort').addEventListener('click', () => { invoke('genre_cancel'); el('sortProgressText').textContent = 'Stopping after this step…'; });
+  el('cancelSort').addEventListener('click', async () => {
+    stopping = true;
+    el('cancelSort').disabled = true;
+    el('sortProgressText').textContent = 'Stopping after active requests finish…';
+    try { await invoke('genre_cancel'); }
+    catch (e) { stopping = false; el('cancelSort').disabled = false; toast(String(e)); }
+  });
   function progress(p) {
     const share = p.total ? p.done / p.total : 0;
     el('sortProgress').querySelector('i').style.transform = `scaleX(${share})`;
+    if (stopping) return;
     el('sortProgressText').textContent = p.stage === 'Researching'
-      ? `Looking up uncertain album ${p.done + 1} of ${p.total}`
+      ? `Web lookups finished · ${p.done} of ${p.total}`
       : `${p.stage} · ${p.done} / ${p.total}` + (el('sortResearch').checked ? ` · ${p.uncertain} uncertain so far` : '');
   }
   listen('genre-progress', ({ payload }) => { if (sorting) progress(payload); });

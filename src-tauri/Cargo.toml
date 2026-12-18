@@ -1,6 +1,6 @@
 [package]
 name = "muso"
-version = "0.1.68"
+version = "0.1.69"
 description = "Muso – a minimalist digital record crate"
 edition = "2021"
 license = "MIT"
@@ -34,6 +34,7 @@ base64 = "0.22"
 percent-encoding = "2"
 tempfile = "3"
 fastrand = "2"
+futures-util = "0.3"
 zip = { version = "9.7", default-features = false }
 open = "5"
 tokio = { version = "1", features = ["time", "sync", "net", "io-util", "macros"] }

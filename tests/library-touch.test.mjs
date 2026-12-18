@@ -81,7 +81,8 @@ beforeEach(async () => {
           s.albums[args.albumId] = {genre: args.genre, origin: args.genre ? 'user' : 'none'};
           return structuredClone(s);
         }
-        if (command === 'genre_inventory') return {tags:[], broad:[], records:albums.length, untagged:albums.length};
+        if (command === 'genre_inventory') return window.testGenreInventory ?? {tags:[], broad:[], records:albums.length, untagged:albums.length};
+        if (command === 'genre_cancel') { window.cancelledSort = true; return; }
         if (command === 'genre_classify') {
           window.sortRequest = args;
           return window.sortResult ?? {suggestions:0, uncertain:0, attempted:0};
@@ -950,6 +951,33 @@ test('choosing among cover editions uses the selected provider without a paid se
   assert.equal(await page.evaluate(() => window.coverRequest.step.location.id), '2');
 });
 
+test('long genre lists leave room between the remove buttons and the scrollbar', async () => {
+  await page.setViewportSize({width:960, height:560});
+  await page.evaluate(() => {
+    const tags = Array.from({length:24}, (_, i) => ({
+      key:'dj' + i, variants:['DJ ' + i], genre:'Electronic', albums:1, artists:[],
+    }));
+    window.testGenreInventory = {tags, broad:[], records:24, untagged:0};
+    return openGenres({tab:'tags'});
+  });
+  await page.locator('#genreBoard .tchip.genre').click();
+  const list = page.locator('#popTags');
+  const remove = list.getByRole('button', {name:'Take DJ 15 out', exact:true});
+  await remove.scrollIntoViewIfNeeded();
+  const offset = await list.evaluate(ul => ul.scrollTop);
+  assert.ok(offset > 0);
+  const row = await remove.boundingBox(), area = await list.boundingBox();
+  const pop = await page.locator('#genrePop').boundingBox();
+  assert.ok(pop.y >= 0 && pop.y + pop.height <= 560);
+  assert.ok(Math.abs(pop.x + pop.width - area.x - area.width) <= 2);
+  assert.ok(area.x + area.width - row.x - row.width >= 12);
+  assert.ok(row.width >= 28 && row.height >= 28);
+  await remove.click({position:{x:row.width - 3, y:row.height / 2}});
+  await page.locator('#genreBoard [data-key=dj15]').waitFor();
+  assert.equal(await list.locator('li').count(), 23);
+  assert.equal(await list.evaluate(ul => ul.scrollTop), offset);
+});
+
 test('genre sorting remembers custom instructions, including an empty preference', async () => {
   await setApiKey('ai', 'fixture-key');
   const field = page.getByLabel('Genre sorting instructions', {exact:false});
@@ -961,6 +989,7 @@ test('genre sorting remembers custom instructions, including an empty preference
   await page.evaluate(() => openGenres({tab:'sort'}));
   assert.equal(await field.inputValue(), rule);
   await page.locator('#sortResearch').check();
+  assert.match(await page.locator('#sortEstimate').textContent(), /4 GPT-6 Luna requests.*up to 4 at a time.*GPT-6.1 Terra/);
   await page.locator('#startSort').click();
   const request = await page.evaluate(() => window.sortRequest);
   assert.equal(request.instructions, rule);
@@ -1008,9 +1037,14 @@ test('genre research shows the uncertain count and uses the lookup total for pro
   await page.evaluate(() => window.emitPlayback('genre-progress', {stage:'Sorting', done:75, total:80, uncertain:51}));
   assert.match(await page.locator('#sortProgressText').textContent(), /51 uncertain so far/);
   await page.evaluate(() => window.emitPlayback('genre-progress', {stage:'Researching', done:1, total:52, uncertain:52}));
-  assert.equal(await page.locator('#sortProgressText').textContent(), 'Looking up uncertain album 2 of 52');
-  await page.evaluate(() => window.finishSort({suggestions:0, uncertain:52, attempted:2}));
+  assert.equal(await page.locator('#sortProgressText').textContent(), 'Web lookups finished · 1 of 52');
+  await page.locator('#cancelSort').click();
+  await page.waitForFunction(() => window.cancelledSort);
+  await page.evaluate(() => window.emitPlayback('genre-progress', {stage:'Researching', done:2, total:52, uncertain:52}));
+  assert.match(await page.locator('#sortProgressText').textContent(), /Stopping/);
+  await page.evaluate(() => window.finishSort({suggestions:0, uncertain:52, attempted:2, failed:1}));
   await page.waitForFunction(() => document.getElementById('genreStatus').textContent.includes('2 of 52'));
+  assert.match(await page.locator('#genreStatus').textContent(), /1 failed/);
 });
 
 test('NEU shows recent releases newest first, restores the bookmark and expires automatically', async () => {

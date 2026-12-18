@@ -1,4 +1,5 @@
 use crate::{db, err, AppState, R};
+use futures_util::{stream::FuturesUnordered, StreamExt};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -526,6 +527,31 @@ pub async fn genre_propose(state: State<'_, AppState>) -> R<crate::ai::GenreProp
 static SORTING: AtomicBool = AtomicBool::new(false);
 static CANCEL: AtomicBool = AtomicBool::new(false);
 const BATCH: usize = 25;
+const MAX_IN_FLIGHT: usize = 5;
+
+// Keep the album index attached to each reply. Only the consumer writes to SQLite.
+// On stop or error, finish saving work already sent without starting another request.
+async fn run_requests<F: std::future::Future>(
+    mut indices: impl Iterator<Item = usize>,
+    cancel: &AtomicBool,
+    request: impl Fn(usize) -> F,
+    mut save: impl FnMut(usize, F::Output) -> R<()>,
+) -> R<()> {
+    let mut pending = FuturesUnordered::new();
+    let mut error = None;
+    loop {
+        while pending.len() < MAX_IN_FLIGHT && error.is_none() && !cancel.load(Ordering::SeqCst) {
+            let Some(index) = indices.next() else { break };
+            let response = request(index);
+            pending.push(async move { (index, response.await) });
+        }
+        let Some((index, response)) = pending.next().await else { break };
+        if let Err(e) = save(index, response) {
+            error.get_or_insert(e);
+        }
+    }
+    error.map_or(Ok(()), Err)
+}
 
 #[derive(Serialize, Clone)]
 struct Progress {
@@ -540,6 +566,7 @@ pub struct SortResult {
     suggestions: usize,
     uncertain: usize,
     attempted: usize,
+    failed: usize,
 }
 
 async fn allow_research(count: usize, confirmation: impl std::future::Future<Output = bool>) -> bool {
@@ -629,55 +656,116 @@ async fn classify(app: &AppHandle, state: &AppState, album_ids: Vec<String>, res
     progress("Sorting", 0, total, 0);
     let mut result = SortResult::default();
     let mut uncertain = Vec::new();
-    for (n, batch) in candidates.chunks(BATCH).enumerate() {
-        if CANCEL.load(Ordering::SeqCst) {
-            break;
-        }
-        let verdicts = crate::ai::classify_genres(&key, &genres, batch, instructions).await?;
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(240)).build().map_err(err)?;
+    let batch_at = |start: usize| &candidates[start..(start + BATCH).min(total)];
+    let mut done = 0;
+    run_requests((0..total).step_by(BATCH), &CANCEL, |start| {
+        crate::ai::classify_genres(&client, &key, &genres, batch_at(start), instructions)
+    }, |start, response| {
+        let verdicts = response?;
+        let batch = batch_at(start);
         let c = state.db.lock().map_err(err)?;
         let mut seen = HashSet::new();
         for (i, v) in verdicts.into_iter().filter(|(i, _)| seen.insert(*i)) {
             let Some(cand) = batch.get(i) else { continue };
             if research && v.confidence < 0.6 {
-                uncertain.push(n * BATCH + i);
+                uncertain.push(start + i);
             }
             result.suggestions += usize::from(store(&c, cand, &v, &genres, false)?);
         }
         drop(c);
-        progress("Sorting", (n * BATCH + batch.len()).min(total), total, uncertain.len());
-    }
+        done += batch.len();
+        progress("Sorting", done, total, uncertain.len());
+        Ok(())
+    }).await?;
     result.uncertain = uncertain.len();
-    if CANCEL.load(Ordering::SeqCst) || !allow_research(uncertain.len(), confirm_research(app, uncertain.len())).await {
+    if uncertain.is_empty() || CANCEL.load(Ordering::SeqCst)
+        || !allow_research(uncertain.len(), confirm_research(app, uncertain.len())).await {
         return Ok(result);
     }
-    for (k, i) in uncertain.iter().enumerate() {
-        if CANCEL.load(Ordering::SeqCst) {
-            break;
-        }
-        progress("Researching", k, uncertain.len(), uncertain.len());
-        let cand = &candidates[*i];
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(120)).build().map_err(err)?;
+    uncertain.sort_unstable();
+    progress("Researching", 0, uncertain.len(), uncertain.len());
+    run_requests(uncertain.iter().copied(), &CANCEL, |i| {
+        crate::ai::research_genre(&client, &key, &genres, &candidates[i], instructions)
+    }, |i, response| {
+        let cand = &candidates[i];
         result.attempted += 1;
-        match crate::ai::research_genre(&key, &genres, cand, instructions).await {
-            Ok(v) => {
-                let c = state.db.lock().map_err(err)?;
-                let before = c
-                    .query_row("SELECT 1 FROM genre_suggestions WHERE album_id=?1", [&cand.id], |_| Ok(()))
-                    .optional()
-                    .map_err(err)?
-                    .is_some();
-                let now = store(&c, cand, &v, &genres, true)?;
-                result.suggestions = (result.suggestions + usize::from(now)).saturating_sub(usize::from(before));
-            }
-            Err(e) if e == crate::ai::DISABLED => break,
-            Err(e) => eprintln!("Genre research for {} failed: {e}", cand.id),
+        if let Some(v) = response? {
+            let c = state.db.lock().map_err(err)?;
+            let before = c
+                .query_row("SELECT 1 FROM genre_suggestions WHERE album_id=?1", [&cand.id], |_| Ok(()))
+                .optional()
+                .map_err(err)?
+                .is_some();
+            let now = store(&c, cand, &v, &genres, true)?;
+            result.suggestions = (result.suggestions + usize::from(now)).saturating_sub(usize::from(before));
+        } else {
+            result.failed += 1;
         }
-    }
+        progress("Researching", result.attempted, uncertain.len(), uncertain.len());
+        Ok(())
+    }).await?;
     Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_batches_keep_album_indices_and_refill_free_slots() {
+        tauri::async_runtime::block_on(async {
+            use std::cell::Cell;
+            let active = Cell::new(0);
+            let peak = Cell::new(0);
+            let release_first = tokio::sync::Notify::new();
+            let mut finished = Vec::new();
+            let cancel = AtomicBool::new(false);
+            let run = run_requests((0..1003).step_by(BATCH), &cancel, |start| {
+                active.set(active.get() + 1);
+                peak.set(peak.get().max(active.get()));
+                let gate = &release_first;
+                async move {
+                    if start == 0 { gate.notified().await; }
+                    if start == 5 * BATCH { gate.notify_one(); }
+                    start..(start + BATCH).min(1003)
+                }
+            }, |start, albums| {
+                active.set(active.get() - 1);
+                assert_eq!(start, albums.start);
+                finished.extend(albums);
+                Ok(())
+            });
+            tokio::time::timeout(std::time::Duration::from_secs(2), run).await.unwrap().unwrap();
+            assert_eq!(peak.get(), 5);
+            assert_ne!(finished[0], 0);
+            finished.sort_unstable();
+            assert_eq!(finished, (0..1003).collect::<Vec<_>>());
+        });
+    }
+
+    #[test]
+    fn stop_and_errors_drain_active_requests_without_starting_more() {
+        tauri::async_runtime::block_on(async {
+            for fail in [false, true] {
+                let cancel = AtomicBool::new(false);
+                let mut finished = Vec::new();
+                let result = run_requests(0..1000, &cancel, std::future::ready, |index, reply| {
+                    assert_eq!(index, reply);
+                    finished.push(index);
+                    if finished.len() == 1 {
+                        if fail { return Err("request failed".into()); }
+                        cancel.store(true, Ordering::SeqCst);
+                    }
+                    Ok(())
+                }).await;
+                assert_eq!(result.is_err(), fail);
+                finished.sort_unstable();
+                assert_eq!(finished, [0, 1, 2, 3, 4]);
+            }
+        });
+    }
 
     #[test]
     fn large_research_batches_require_explicit_approval_before_any_lookup() {
