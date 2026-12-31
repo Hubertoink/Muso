@@ -206,6 +206,20 @@ input { font: inherit; color: inherit; }
   font-family: var(--mono); font-size: 11px; letter-spacing: .1em; color: var(--ink-faint);
 }
 #libStatus { position: absolute; right: 28px; bottom: 24px; }
+#gpuSuggestion {
+  position: absolute; top: clamp(2px, calc(9vh - 50px), 20px); left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 6px; padding: 0 6px 0 15px;
+  background: #222220; border: 1px solid #393936; border-radius: 12px;
+  width: max-content; max-width: calc(100% - 270px); font-size: 13px;
+}
+#gpuSuggestion button { min-height: 42px; padding: 0 9px; white-space: nowrap; border-radius: 9px; font-size: inherit; }
+#gpuAccept { color: var(--accent); font-weight: 600; }
+#gpuSuggestion button:is(:hover, :focus-visible) { background: #333330; }
+/* The open crate title occupies this same strip. */
+#libraryCrateHeading:not(.hidden) ~ #gpuSuggestion { display: none; }
+@media (max-width: 930px) {
+  #gpuSuggestion { font-size: 12px; gap: 2px; padding-left: 10px; }
+}
 #nowPlaying {
   transform: var(--motion-transform); opacity: var(--motion-opacity);
   position: absolute; left: 20px; bottom: 18px; z-index: 3;
@@ -707,7 +721,6 @@ body:has(#coverConfirm[open]) #coverSearchStatus { visibility: hidden; }
   position: relative; width: 100%; height: 100%;
   border-radius: 4px; overflow: hidden;
   box-shadow: 0 50px 100px -30px rgba(0,0,0,0.9), 0 0 0 1px rgba(255,255,255,0.05);
-  animation: breathe 9s ease-in-out infinite;
   background: var(--blank, #222);
   flex: none;
 }
@@ -737,8 +750,19 @@ body:has(#coverConfirm[open]) #coverSearchStatus { visibility: hidden; }
 }
 .queued-cover:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) { .queued-cover, .cover-stack { transition: none; } }
-@keyframes breathe { 50% { box-shadow: 0 60px 120px -30px rgba(0,0,0,0.95), 0 0 0 1px rgba(255,255,255,0.05); } }
+/* The cover zoom can run without repainting a large blurred shadow every frame. */
 @keyframes cover-zoom { 50% { transform: scale(1.012); } }
+#album.showing-atmos :is(.bg img, .cover img),
+#album:not(.showing-atmos) :is(.atmos img, .painting-layer) { animation-play-state: paused; }
+
+:root:not(.low-gpu) .gpu-notice { display: none; }
+.low-gpu :is(#crate, .card-canvas) { perspective: none; }
+.low-gpu .sleeve { box-shadow: 0 2px 8px #0008; }
+.low-gpu #album { background: radial-gradient(ellipse at 50% 35%, var(--blank), #0a0a0a 78%); transform: none; }
+.low-gpu #album :is(.bg, #atmosGrain, #lightFilter), .low-gpu #npBars { display: none; }
+.low-gpu #album :is(.bg img, .cover img, .atmos img, .painting-layer) { animation: none; }
+.low-gpu #album .cover { box-shadow: 0 8px 24px #0007; }
+.low-gpu #album[data-preview=""] :is(.atmos img, .painting-layer) { filter: none; }
 .meta { opacity: var(--motion-opacity); text-align: center; text-shadow: 0 2px 20px rgba(0,0,0,0.5); max-width: 80vw; transition: --motion-opacity 1.5s; }
 .al-artist { font-size: 11px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--ink-dim); }
 .al-title { font-size: 24px; font-weight: 300; margin-top: 8px; }

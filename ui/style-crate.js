@@ -11,10 +11,11 @@ function createCardCrate(dialog, choose, prepare, onFocus) {
   let focusedCard;
 
   function paint() {
+    const radius = sleeveRadius();
     for (let i = 0; i < cards.length; i++) {
       const sleeve = cards[i];
-      sleeve.hidden = Math.abs(i - motion.pos) >= WINDOW;
-      if (!sleeve.hidden) positionSleeve(sleeve, i - motion.pos, size);
+      sleeve.hidden = Math.abs(i - motion.pos) >= radius;
+      if (!sleeve.hidden) positionSleeve(sleeve, i - motion.pos, size, radius);
     }
     const index = Math.round(motion.target);
     if (focusedCard !== cards[index]) {

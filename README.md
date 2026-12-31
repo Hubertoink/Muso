@@ -18,6 +18,10 @@ The **•••** menu in the article footer lets you delete the saved text or c
 
 ## Using Muso
 
+On computers with limited graphics performance, turn on **Settings → Graphics → Low GPU mode**. Muso keeps the centre cover at full size and uses fewer, flat side covers. The player still shows atmosphere images and crossfades between them. The animated backdrop, film grain, light effects, pointer ripples and live visualizers (including the TV visualizer) pause. Turn the mode off to restore your saved effects. The setting is local to this device.
+
+If cover scrolling is repeatedly slow in the foreground, Muso suggests Low GPU mode after the covers settle. Choose **Use Low GPU mode** or **No thanks**. Either choice stops future suggestions on this device. You can still change the mode in Settings at any time.
+
 | Where | Action |
 | --- | --- |
 | Library | Swipe left on the touchscreen to move the covers right, or swipe right to move them left. Choose **Settings → Touch → Library swipe direction** to make the covers follow your finger. You can also scroll, drag with the mouse or use ← →. PgUp/PgDn jumps 10, Home/End jumps to the ends. |
@@ -122,6 +126,8 @@ npx tauri build                  # installers / packages
 ```
 
 To run the library touch regression tests, install the headless test browser once with `npx playwright-core install chromium --only-shell`, then run `npm test`. To use an existing Chromium installation, set `CHROMIUM_PATH` to its executable.
+
+Run `node tests/library-performance.mjs` with the same browser to compare standard and Low GPU mode in software rendering. It scrolls through 15 of 1,112 simulated albums in 90 frames and reports mean frame intervals and Chromium raster task counts. These figures are specific to the test machine and browser, and do not measure physical GPU usage.
 
 ### Windows
 

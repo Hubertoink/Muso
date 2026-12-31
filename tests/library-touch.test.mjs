@@ -40,6 +40,7 @@ beforeEach(async () => {
           return window.testStorage ? window.testStorage(args) : status;
         }
         if (command === 'set_vinyl_volume') { window.vinylPercent = args.percent; return; }
+        if (command === 'set_spectrum_enabled') { window.meterEnabled = args.enabled; return; }
         if (command === 'local_volume') {
           if (args?.value != null) {
             window.localVolume = args.value;
@@ -1348,6 +1349,123 @@ test('an article saved during painting becomes readable on the focused sleeve', 
   });
   await page.getByRole('button', { name: 'Read album article' }).click();
   assert.equal(await page.locator('#articleBody').textContent(), 'From the shared research');
+});
+
+// Drive the real library tick with deterministic frame timestamps. No CPU
+// throttling or assumptions about the refresh rate of the test machine.
+async function scrollWithFrameTimes(intervals) {
+  return page.evaluate(times => {
+    const original = window.requestAnimationFrame;
+    const pending = [];
+    window.requestAnimationFrame = callback => pending.push(callback);
+    try {
+      go(state.target + 1, 2000);
+      let stamp = performance.now();
+      const step = ms => {
+        stamp += ms;
+        for (const callback of pending.splice(0)) callback(stamp);
+      };
+      step(0);
+      for (const ms of times) step(ms);
+      const offeredWhileMoving = !$('gpuSuggestion').classList.contains('hidden');
+      state.pos = state.target;
+      step(16);
+      return offeredWhileMoving;
+    } finally {
+      window.requestAnimationFrame = original;
+    }
+  }, intervals);
+}
+
+test('only sustained slow browsing suggests Low GPU mode, after settling and without switching automatically', async () => {
+  const prompt = page.locator('#gpuSuggestion');
+  const slow = Array(20).fill(34);
+  const fast = Array(20).fill(16);
+  await scrollWithFrameTimes([...slow, ...fast, 800, ...slow]);
+  assert.ok(await prompt.isHidden());
+  assert.equal(await scrollWithFrameTimes([...slow, ...slow]), false);
+  await prompt.waitFor();
+  assert.equal(await page.locator('#lowGpu').isChecked(), false);
+  assert.equal(await page.locator('#crate .sleeve').count(), 19);
+  const selected = await position();
+  await page.getByRole('button', {name:'Use Low GPU mode'}).press('Enter');
+  assert.ok(await prompt.isHidden());
+  assert.equal(await page.locator('#crate .sleeve').count(), 9);
+  assert.equal(await position(), selected);
+  assert.equal(await page.evaluate(() => localStorage.getItem('muso.lowGpu')), '1');
+});
+
+test('slow background frames are ignored and declining the graphics suggestion survives a reload', async () => {
+  const slow = Array(45).fill(40);
+  const prompt = page.locator('#gpuSuggestion');
+  await page.evaluate(() => { document.hasFocus = () => false; });
+  await scrollWithFrameTimes(slow);
+  await page.evaluate(() => { delete document.hasFocus; });
+  await scrollWithFrameTimes([16, 16]);
+  assert.ok(await prompt.isHidden());
+  await scrollWithFrameTimes(slow);
+  await page.getByRole('button', {name:'No thanks'}).click();
+  assert.ok(await prompt.isHidden());
+  assert.equal(await page.locator('#crate .sleeve').count(), 19);
+  await page.reload();
+  await page.locator('#crate .sleeve[data-index="20"]').waitFor();
+  await scrollWithFrameTimes(slow);
+  assert.ok(await prompt.isHidden());
+  assert.equal(await page.locator('#lowGpu').isChecked(), false);
+});
+
+test('Low GPU mode reduces the library immediately and preserves the centred sleeve and swipe controls', async () => {
+  const sleeves = page.locator('#crate .sleeve');
+  const centre = page.locator('#crate .sleeve[data-index="20"]');
+  const original = await centre.boundingBox();
+  assert.equal(await sleeves.count(), 19);
+  await page.locator('#menuBtn').click();
+  await page.locator('[data-action=settings]').click();
+  const toggle = page.getByRole('switch', { name: 'Low GPU mode' });
+  await toggle.check();
+  assert.equal(await sleeves.count(), 9);
+  assert.deepEqual(await centre.boundingBox(), original);
+  await page.reload();
+  await centre.waitFor();
+  assert.equal(await sleeves.count(), 9);
+  assert.equal(await page.locator('#crate').evaluate(el => getComputedStyle(el).perspective), 'none');
+  await down(); await move(670); await up(220);
+  assert.equal(await settled(), 21);
+  await page.locator('#menuBtn').click();
+  await page.locator('[data-action=settings]').click();
+  await toggle.uncheck();
+  assert.equal(await sleeves.count(), 19);
+  assert.equal(await position(), 21);
+  assert.equal(await page.locator('#crate').evaluate(el => getComputedStyle(el).perspective), '1500px');
+});
+
+test('Low GPU mode keeps artwork visible and restores saved effects and live metering', async () => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', {value:'Windows'}));
+  await page.route('http://muso.localhost/atmos/test.svg', route => route.fulfill({
+    contentType:'image/svg+xml', body:'<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"/>',
+  }));
+  await page.evaluate(() => {
+    localStorage.setItem('muso.imageFilter', 'film');
+    localStorage.setItem('muso.spectrum', '1');
+    localStorage.setItem('muso.lowGpu', '1');
+  });
+  await page.reload();
+  await page.locator('#crate .sleeve[data-index="20"]').waitFor();
+  await page.evaluate(() => { window.testPaintings = ['atmos/test.svg']; });
+  await down(); await up();
+  await page.locator('#alTrack button').waitFor();
+  await page.evaluate(() => emitPlayback('cover-intro-ended', state.playing.playbackId));
+  await page.locator('#album.showing-atmos #atmosPictures img.on').waitFor();
+  const effects = () => page.evaluate(() => [
+    $('album').dataset.filter, getComputedStyle($('atmosGrain')).display,
+    getComputedStyle(document.querySelector('#atmosPictures img.on')).animationName,
+    !!window.meterEnabled, $('spectrumToggle').checked, $('pointerRipples').checked,
+  ]);
+  assert.deepEqual(await effects(), ['off', 'none', 'none', false, true, true]);
+  await page.evaluate(() => $('lowGpu').click());
+  assert.deepEqual(await effects(), ['film', 'block', 'kenburns', true, true, true]);
+  await page.evaluate(() => $('lowGpu').click());
+  assert.deepEqual(await effects(), ['off', 'none', 'none', false, true, true]);
 });
 
 test('the touch preference works immediately and survives a reload', async () => {

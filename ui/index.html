@@ -41,6 +41,11 @@
       </div>
     </div>
     <div id="counter"></div>
+    <aside id="gpuSuggestion" class="hidden" aria-label="Graphics suggestion" aria-live="polite">
+      <span>Scrolling is slow. Try fewer covers and effects?</span>
+      <button type="button" id="gpuAccept">Use Low GPU mode</button>
+      <button type="button" id="gpuDismiss" class="link">No thanks</button>
+    </aside>
     <button id="nowPlaying" class="hidden" aria-description="Back to the record that is playing">
       <span class="np-cover"><img id="npCover" alt="" draggable="false" /></span>
       <span class="np-text"><span id="npArtist"></span><span id="npTitle"></span></span>
@@ -300,6 +305,11 @@
           </div>
         </section>
         <section>
+          <h3>Graphics</h3>
+          <label class="pref-row"><span>Low GPU mode</span><input type="checkbox" role="switch" id="lowGpu" aria-describedby="lowGpuHelp" /></label>
+          <p class="muted" id="lowGpuHelp">Show fewer side covers and pause background motion, ripples and visualizers. Your effect settings are preserved.</p>
+        </section>
+        <section>
           <h3>Touch</h3>
           <label class="pref-row"><span>Library swipe direction</span><select id="librarySwipeDirection">
             <option value="opposite">Covers move opposite to finger</option>
@@ -333,6 +343,7 @@
         <section>
           <h3>Atmosphere effects</h3>
           <p class="muted">Effects appear on atmosphere images during playback.</p>
+          <p class="muted gpu-notice">Low GPU mode pauses these effects. Turn it off under Graphics to see them.</p>
           <label class="pref-row"><span>Animated filter</span><select id="imageFilter">
             <option value="off">Off</option>
             <option value="light">Drifting light</option>
@@ -378,6 +389,7 @@
     <div class="modal-card">
       <div class="modal-scroll">
         <h2 id="eqTitle">EQ Settings</h2>
+        <p class="muted gpu-notice">Low GPU mode pauses the visualizer. Turn it off in Settings → Graphics to see it.</p>
         <label class="check"><input type="checkbox" id="spectrumToggle" /> Show visualizer on atmosphere images</label>
         <label class="style-field">Wave style <select id="eqStyle"><option value="ripple">Ripple line</option><option value="pigment">Rising pigment</option><option value="echo">Echo lines</option></select></label>
         <label id="eqColourRow" class="style-field">Pigment colour <input id="eqColour" type="color" value="#ee905f" /></label>

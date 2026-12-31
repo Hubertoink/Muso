@@ -8,7 +8,11 @@ const asset = (rel) => ASSET + rel.split('/').map(encodeURIComponent).join('/');
 const coverUrl = (album, folder) => asset(folder + '/' + (album.cover_file || album.id + '.jpg'));
 const $ = (id) => document.getElementById(id);
 
-const WINDOW = 9; // sleeves rendered on each side of the focused one
+const lowGpu = $('lowGpu');
+const gpuPreference = localStorage.getItem('muso.lowGpu');
+lowGpu.checked = gpuPreference === '1';
+document.documentElement.classList.toggle('low-gpu', lowGpu.checked);
+const sleeveRadius = () => lowGpu.checked ? 4 : 9;
 const ATMOS_INTERVAL = 45000;
 
 const state = {
@@ -407,32 +411,40 @@ function clearCrate() {
 // Horizontal travel from the centre to the next sleeve, shared by layout and input.
 const sleeveSpacing = () => state.size * 0.66;
 
-function positionSleeve(el, d, size) {
+function positionSleeve(el, d, size, radius) {
   const ad = Math.abs(d);
   const s = Math.sign(d);
   const t = Math.min(ad, 1);
-  const x = s * (t * (size * 0.66) + Math.max(0, ad - 1) * (size * 0.17));
-  const z = -t * size * 0.6 - Math.max(0, ad - 1) * size * 0.05;
-  const rot = -s * t * 64;
-  el.style.transform = `translate3d(${x.toFixed(1)}px,0,${z.toFixed(1)}px) rotateY(${rot.toFixed(2)}deg)`;
-  el.style.zIndex = String(1000 - Math.round(ad * 10));
-  el.style.opacity = ad > WINDOW - 1.5 ? String(clamp(WINDOW - 0.5 - ad, 0, 1)) : '1';
-  el.style.setProperty('--shade', (Math.min(ad, 5) * 0.16).toFixed(3));
+  const beyond = Math.max(0, ad - 1);
+  const x = s * size * (t * .66 + beyond * (lowGpu.checked ? .26 : .17));
+  if (lowGpu.checked) {
+    // Axis-aligned rectangles avoid perspective resampling in software renderers.
+    el.style.transform = `translateX(${x.toFixed(1)}px) scale(${(1 - .5 * t).toFixed(3)},${(1 - .1 * t - .05 * beyond).toFixed(3)})`;
+    el.style.setProperty('--shade', (.32 * t).toFixed(2));
+  } else {
+    const z = -t * size * 0.6 - beyond * size * 0.05;
+    const rot = -s * t * 64;
+    el.style.transform = `translate3d(${x.toFixed(1)}px,0,${z.toFixed(1)}px) rotateY(${rot.toFixed(2)}deg)`;
+    el.style.setProperty('--shade', (Math.min(ad, 5) * 0.16).toFixed(2));
+  }
+  el.style.zIndex = String(1000 - Math.round(ad));
+  el.style.opacity = String(clamp(radius - 0.5 - ad, 0, 1));
 }
 
 function render() {
   const n = state.albums.length;
   if (!n) return;
   const center = Math.round(state.pos);
-  const lo = Math.max(0, center - WINDOW);
-  const hi = Math.min(n - 1, center + WINDOW);
+  const radius = sleeveRadius();
+  const lo = Math.max(0, center - radius);
+  const hi = Math.min(n - 1, center + radius);
   for (const [i, el] of pool) {
     if (i < lo || i > hi) { el.remove(); pool.delete(i); }
   }
   for (let i = lo; i <= hi; i++) {
     let el = pool.get(i);
     if (!el) { el = makeSleeve(i); pool.set(i, el); crate.appendChild(el); }
-    positionSleeve(el, i - state.pos, state.size);
+    positionSleeve(el, i - state.pos, state.size, radius);
   }
 }
 
@@ -631,6 +643,29 @@ function updateCaption(force) {
   $('counter').textContent = `${String(i + 1).padStart(4, '0')} / ${String(n).padStart(4, '0')}`;
 }
 
+// Measure only the next frame after a moving library render. Time between
+// pointer events (or two separate flicks) says nothing about rendering speed.
+let checkGraphics = gpuPreference === null;
+let sampledFrames = 0, slowFrames = 0, slowBatches = 0;
+function sampleLibraryFrame(start) {
+  if (!checkGraphics || slowBatches >= 2 || state.view !== 'library' || document.hidden || !document.hasFocus()) return;
+  requestAnimationFrame(end => {
+    const ms = end - start;
+    if (state.view !== 'library' || document.hidden || !document.hasFocus() || ms <= 0 || ms > 250) return;
+    // Two consecutive batches with at least half the frames below 40 fps.
+    if (ms > 25) slowFrames++;
+    if (++sampledFrames === 20) {
+      slowBatches = slowFrames >= 10 ? slowBatches + 1 : 0;
+      sampledFrames = slowFrames = 0;
+    }
+  });
+}
+crate.addEventListener('librarysettled', () => {
+  if (!checkGraphics || slowBatches < 2 || state.view !== 'library' || document.hidden || !document.hasFocus()) return;
+  checkGraphics = false;
+  show($('gpuSuggestion'));
+});
+
 const defaultSettleTime = 95; // Exponential decay time in milliseconds.
 let frame = 0, lastFrame = 0, settleTime = defaultSettleTime;
 function tick(now) {
@@ -641,6 +676,7 @@ function tick(now) {
     ? state.target : state.pos + diff * -Math.expm1(-elapsed / settleTime);
   render();
   updateCaption();
+  if (state.pos !== state.target || libraryGestures.active) sampleLibraryFrame(now);
   if (state.pos !== state.target) {
     lastFrame = now;
     frame = requestAnimationFrame(tick);
@@ -739,7 +775,7 @@ function flyCrateSleeves(records, origin, layer = null) {
 }
 
 function crateFlightRecords() {
-  if (reducedMotion.matches || document.hidden) return [];
+  if (lowGpu.checked || reducedMotion.matches || document.hidden) return [];
   return [...pool].filter(([, sleeve]) => {
     const r = sleeve.getBoundingClientRect();
     return r.right > 0 && r.left < innerWidth && Number(sleeve.style.opacity) > 0;
@@ -1299,11 +1335,26 @@ if (!filterSelect.value) filterSelect.value = 'light';
 rippleToggle.checked = localStorage.getItem('muso.pointerRipples') !== 'off';
 strengthInput.value = localStorage.getItem('muso.effectStrength') ?? '40';
 function applyEffects() {
-  $('album').dataset.filter = filterSelect.value;
+  $('album').dataset.filter = lowGpu.checked ? 'off' : filterSelect.value;
   $('album').classList.toggle('zero-effect', Number(strengthInput.value) === 0);
   $('album').style.setProperty('--effect-strength', Number(strengthInput.value) / 100);
-  if (!rippleToggle.checked || Number(strengthInput.value) === 0) stopWave();
+  if (lowGpu.checked || !rippleToggle.checked || Number(strengthInput.value) === 0) stopWave();
 }
+function saveGraphicsMode(enabled) {
+  checkGraphics = false;
+  lowGpu.checked = enabled;
+  show($('gpuSuggestion'), false);
+  localStorage.setItem('muso.lowGpu', lowGpu.checked ? '1' : '0');
+  document.documentElement.classList.toggle('low-gpu', lowGpu.checked);
+  finishCrateMotion();
+  render();
+  applyEffects();
+  syncMini();
+  updateAtmosView();
+}
+lowGpu.addEventListener('change', () => saveGraphicsMode(lowGpu.checked));
+$('gpuAccept').addEventListener('click', () => saveGraphicsMode(true));
+$('gpuDismiss').addEventListener('click', () => saveGraphicsMode(false));
 filterSelect.addEventListener('change', () => {
   localStorage.setItem('muso.imageFilter', filterSelect.value);
   applyEffects();
@@ -1356,7 +1407,7 @@ function drawWave(now) {
 }
 function pointerRipple(e) {
   const album = $('album');
-  if (!rippleToggle.checked || reducedMotion.matches || Number(strengthInput.value) === 0 ||
+  if (lowGpu.checked || !rippleToggle.checked || reducedMotion.matches || Number(strengthInput.value) === 0 ||
       !album.classList.contains('showing-atmos') || e.target.closest('button, .popover, .transport, .al-track, #playerAudio')) return;
   const image = $('atmosPictures').querySelector('img.on');
   if (!image?.complete || !image.naturalWidth) return;
@@ -2050,7 +2101,7 @@ function syncTv(refresh = false) {
   const track = p.tracks[p.index];
   tvChannel.postMessage({track: p.playbackId, artist: track.artist || p.album.artist, title: track.title,
     intro: !p.introDone, paused: p.paused, files: tvSet.files, cover: p.album.art ? coverUrl(p.album, 'art') : '',
-    spectrum: spectrum.settings()});
+    spectrum: lowGpu.checked ? {enabled:false} : spectrum.settings()});
 }
 tvChannel.onmessage = e => {
   if (tvActive && e.data?.type === 'picture' && e.data.track === state.playing?.playbackId && !state.playing?.ended) {
@@ -2348,7 +2399,7 @@ const trackTimeline = createTrackTimeline(invoke, listen, () => {
 let npAlbum = null;
 function syncMini() {
   const p = state.playing;
-  miniMeter.set(!!p && !p.paused && !p.ended && state.view === 'library', p?.playbackId);
+  miniMeter.set(!lowGpu.checked && !!p && !p.paused && !p.ended && state.view === 'library', p?.playbackId);
 }
 function updatePlayUi() {
   trackTimeline.sync();
@@ -2629,7 +2680,7 @@ async function switchAlbum(a, remaining, advancing, entry) {
 function displayAlbum(a, {animate = false, preview, previousLeft} = {}) {
   resetCoverPull();
   clearCrateTransition();
-  const outgoing = animate && state.viewAlbum?.id !== a.id && !reducedMotion.matches && !document.hidden && animateCrateChange(preview || undefined);
+  const outgoing = animate && state.viewAlbum?.id !== a.id && !lowGpu.checked && !reducedMotion.matches && !document.hidden && animateCrateChange(preview || undefined);
   if (preview && outgoing) {
     $('album').classList.add('promoting-record');
     const shift = previousLeft - coverStack.getBoundingClientRect().left;
@@ -2973,7 +3024,7 @@ function updateAtmosView() {
   } else visiblePainting = null;
   show($('deleteAtmosBtn'), !!visiblePainting);
   coverStack.inert = !!reveal;
-  spectrum.setPlayback(!!reveal && !p.paused, p?.playbackId);
+  spectrum.setPlayback(!lowGpu.checked && !!reveal && !p.paused, p?.playbackId);
   if (!reveal) stopWave();
 }
 async function startAtmospheres(albumId, announce = false, preferredFile) {
@@ -3200,7 +3251,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (modalOpen || !$('menu').classList.contains('hidden')) return;
-  if (e.target.closest('#crateDock, #libraryCrateHeading, #editLibraryCrate, #fanTools, #cratesBack') && [' ', 'Enter'].includes(e.key)) return;
+  if (e.target.closest('#crateDock, #libraryCrateHeading, #editLibraryCrate, #gpuSuggestion, #fanTools, #cratesBack') && [' ', 'Enter'].includes(e.key)) return;
   if (e.target === $('noteAction') && (e.key === ' ' || e.key === 'Enter')) return;
   if (libraryIndex.contains(e.target) && (e.key === 'Enter' || e.key === ' ')) return;
   if (e.key === 'f' && state.view === 'album') {
