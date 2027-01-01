@@ -16,13 +16,15 @@ function createSpectrumLandscape(canvas) {
     count = 0;
   }
 
-  // Fold the bass into the central peaks and taper the treble at the margins.
+  // Each logarithmic band owns an equal slice, from bass on the left to
+  // treble on the right. Only taper outside the two outer band centres.
   function profile(bands, x) {
-    const distance = Math.abs(x);
-    const index = Math.min(15, distance * (x < 0 ? 17 : 14));
+    const position = (x + 1) * .5 * bands.length - .5;
+    const index = Math.max(0, Math.min(bands.length - 1, position));
     const i = Math.floor(index), t = index - i;
-    const level = bands[i] + (bands[Math.min(i + 1, 15)] - bands[i]) * t * t * (3 - 2 * t);
-    return level * (1 - distance * distance);
+    const level = bands[i] + (bands[Math.min(i + 1, bands.length - 1)] - bands[i]) * t * t * (3 - 2 * t);
+    const edge = Math.max(0, 1 - 2 * Math.abs(position - index));
+    return level * edge * edge * (3 - 2 * edge);
   }
 
   // A fine ink edge keeps pale strokes legible over sunlit artwork.
@@ -55,7 +57,7 @@ function createSpectrumLandscape(canvas) {
           level = (level * 2 + profile(bands, u * .94 + .06) + profile(bands, u * .94 - .06)) / 4;
         } else {
           const grain = Math.sin(j * 12.21 + seed) * Math.sin(j * 1.74 - seed);
-          level = level * level * (1 + .14 * grain) + .008 * grain;
+          level = level * (.65 + .35 * level) * (1 + .14 * grain) + .008 * grain;
         }
         ctx.lineTo(w / 2 + x * span, base - level * h * reach * (sumi ? .60 : .44));
       }
@@ -125,8 +127,10 @@ function createSpectrumLandscape(canvas) {
       for (let j = -48; j <= 48; j++) {
         const u = j / 48, side = Math.abs(u);
         const x = centre + w * near * u;
-        const slope = Math.max(0, Math.min(1, (side - .09) * 5));
-        const level = profile(bands, Math.sign(u) * (side - .27) * 1.3);
+        // The near rows extend past the viewport. Keep their entire spectrum
+        // on screen and leave the centre lane responsive to the midrange.
+        const slope = .35 + .65 * Math.max(0, Math.min(1, (side - .09) * 5));
+        const level = profile(bands, u * Math.max(1, near * 2));
         const y = base - h * near * (slope * level * reach * .64 + bend * u);
         ctx.lineTo(x, y);
         if (j % 4 === 0) {

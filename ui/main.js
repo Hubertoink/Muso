@@ -1349,6 +1349,7 @@ function saveGraphicsMode(enabled) {
   finishCrateMotion();
   render();
   applyEffects();
+  spectrum.apply();
   syncMini();
   updateAtmosView();
 }
@@ -2101,7 +2102,7 @@ function syncTv(refresh = false) {
   const track = p.tracks[p.index];
   tvChannel.postMessage({track: p.playbackId, artist: track.artist || p.album.artist, title: track.title,
     intro: !p.introDone, paused: p.paused, files: tvSet.files, cover: p.album.art ? coverUrl(p.album, 'art') : '',
-    spectrum: lowGpu.checked ? {enabled:false} : spectrum.settings()});
+    spectrum: spectrum.settings()});
 }
 tvChannel.onmessage = e => {
   if (tvActive && e.data?.type === 'picture' && e.data.track === state.playing?.playbackId && !state.playing?.ended) {
@@ -3024,7 +3025,7 @@ function updateAtmosView() {
   } else visiblePainting = null;
   show($('deleteAtmosBtn'), !!visiblePainting);
   coverStack.inert = !!reveal;
-  spectrum.setPlayback(!lowGpu.checked && !!reveal && !p.paused, p?.playbackId);
+  spectrum.setPlayback(!!reveal && !p.paused, p?.playbackId);
   if (!reveal) stopWave();
 }
 async function startAtmospheres(albumId, announce = false, preferredFile) {

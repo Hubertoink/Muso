@@ -79,7 +79,8 @@ function createSpectrumView(invoke, listen, localRefraction, settingsChanged) {
   const strength = control('eqIntensity'), height = control('eqHeight'), sensitivity = control('eqSensitivity');
   const view = createSpectrumRenderer(invoke, listen, localRefraction);
   function settings() {
-    return {enabled:toggle.checked, style:style.value, colour:colour.value, intensity:Number(strength.value),
+    const enabled = toggle.checked && (!control('lowGpu').checked || landscapeStyles.includes(style.value));
+    return {enabled, style:style.value, colour:colour.value, intensity:Number(strength.value),
       height:Number(height.value), sensitivity:Number(sensitivity.value)};
   }
   function apply() {
@@ -108,7 +109,7 @@ function createSpectrumView(invoke, listen, localRefraction, settingsChanged) {
     });
   }
   apply();
-  return {settings, setPlayback:view.setPlayback};
+  return {settings, apply, setPlayback:view.setPlayback};
 }
 
 function createSpectrumRenderer(invoke, listen, localRefraction) {

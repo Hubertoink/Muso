@@ -1466,6 +1466,13 @@ test('Low GPU mode keeps artwork visible and restores saved effects and live met
   assert.deepEqual(await effects(), ['film', 'block', 'kenburns', true, true, true]);
   await page.evaluate(() => $('lowGpu').click());
   assert.deepEqual(await effects(), ['off', 'none', 'none', false, true, true]);
+  for (const style of ['division', 'walldots', 'runner', 'sumi', 'ripple']) {
+    await page.evaluate(style => {
+      $('eqStyle').value = style;
+      $('eqStyle').dispatchEvent(new Event('change'));
+    }, style);
+    assert.deepEqual(await effects(), ['off', 'none', 'none', style !== 'ripple', true, true]);
+  }
 });
 
 test('the touch preference works immediately and survives a reload', async () => {
@@ -2850,6 +2857,39 @@ test('the cover waits for a decoded atmosphere and fades back with every queued 
   assert.ok(midFade.every(opacity => opacity > .4 && opacity < .6), 'the painting, main sleeve and three queued sleeves are visible halfway through the return fade');
 });
 
+test('landscape visualizers place all 16 bands from left to right', async () => {
+  for (const style of ['division', 'walldots', 'runner', 'sumi']) {
+    const centres = await page.evaluate(style => {
+      const canvas = document.createElement('canvas');
+      canvas.style.cssText = 'width:640px;height:240px;position:fixed';
+      document.body.append(canvas);
+      const ctx = canvas.getContext('2d', {willReadFrequently:true});
+      const view = createSpectrumLandscape(canvas);
+      const frame = band => {
+        const levels = new Float32Array(16);
+        if (band >= 0) levels[band] = 1;
+        view.draw(style, levels, 0, .8, '#ee905f', 1);
+        return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      };
+      // Subtract the resting grid so Runner's perspective lines don't
+      // contribute to the location of an isolated frequency.
+      const rest = frame(-1);
+      return Array.from({length:16}, (_, band) => {
+        const pixels = frame(band);
+        let weight = 0, sum = 0;
+        for (let i = 3; i < pixels.length; i += 4) {
+          const delta = Math.abs(pixels[i] - rest[i]);
+          weight += delta;
+          sum += delta * ((i >> 2) % canvas.width);
+        }
+        return sum / weight / canvas.width;
+      });
+    }, style);
+    assert.ok(centres[0] < .25 && centres[15] > .75, style + ' ' + centres);
+    for (let i = 1; i < centres.length; i++) assert.ok(centres[i] > centres[i-1], style + ' ' + centres);
+  }
+});
+
 test('landscape visualizers leave the artwork transparent between strokes and reset on pause', async () => {
   await page.evaluate(() => {
     $('album').classList.remove('hidden');
@@ -3395,17 +3435,20 @@ test('TV follows the playing track while the controller stays in the library', a
   await tv.waitForFunction(() => current.spectrum.style === 'pigment');
   await tv.evaluate(id => window.sendBands(id), firstId);
   await tv.waitForFunction(() => Number(getComputedStyle(document.getElementById('spectrumPigment')).opacity) > 0);
+  await page.evaluate(() => $('lowGpu').click());
+  await tv.waitForFunction(() => !window.meterEnabled);
   await page.evaluate(() => {
     $('eqStyle').value = 'runner';
     $('eqStyle').dispatchEvent(new Event('change'));
   });
-  await tv.waitForFunction(() => current.spectrum.style === 'runner');
+  await tv.waitForFunction(() => current.spectrum.style === 'runner' && window.meterEnabled);
   await tv.evaluate(id => window.sendBands(id), firstId);
   await tv.waitForFunction(() => Number(document.getElementById('spectrumLandscape').style.opacity) > 0);
   assert.equal(await tv.locator('#spectrumPigment').evaluate(el => el.style.opacity), '0');
   await page.evaluate(() => togglePlay());
   await tv.waitForFunction(() => !window.meterEnabled && getComputedStyle(document.getElementById('spectrumLine')).opacity === '0');
   assert.equal(await tv.locator('#spectrumLandscape').evaluate(el => el.style.opacity), '0');
+  await page.evaluate(() => $('lowGpu').click());
   await page.evaluate(() => togglePlay());
   await tv.waitForFunction(() => window.meterEnabled);
   await page.evaluate(() => window.emitPlayback('cover-intro-ended', state.playing.playbackId));

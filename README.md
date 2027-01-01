@@ -18,7 +18,7 @@ The **•••** menu in the article footer lets you delete the saved text or c
 
 ## Using Muso
 
-On computers with limited graphics performance, turn on **Settings → Graphics → Low GPU mode**. Muso keeps the centre cover at full size and uses fewer, flat side covers. The player still shows atmosphere images and crossfades between them. The animated backdrop, film grain, light effects, pointer ripples and live visualizers (including the TV visualizer) pause. Turn the mode off to restore your saved effects. The setting is local to this device.
+On computers with limited graphics performance, turn on **Settings → Graphics → Low GPU mode**. Muso keeps the centre cover at full size and uses fewer, flat side covers. The player still shows atmosphere images and crossfades between them. The animated backdrop, film grain, light effects, pointer ripples, library meter and the Ripple line, Rising pigment and Echo lines styles pause. Division, Walldots, Runner and Sumi remain available at full quality in the player and on the TV. Turn the mode off to restore your saved effects. The setting is local to this device.
 
 If cover scrolling is repeatedly slow in the foreground, Muso suggests Low GPU mode after the covers settle. Choose **Use Low GPU mode** or **No thanks**. Either choice stops future suggestions on this device. You can still change the mode in Settings at any time.
 
@@ -110,7 +110,7 @@ Open **Album ⋯ → Artist persona** to choose who interprets the next series. 
 
 Select **Enter fullscreen** in the main menu, or press **F11** anywhere to toggle fullscreen. Under **Settings → Atmosphere effects**, choose drifting light, film grain, colour haze or off for the images shown in the player after the cover intro. Pointer and touch ripples respond to speed and changes of direction.
 
-Select **Visualizer** in the main menu or the album menu. Enable **Show visualizer on atmosphere images** and choose a **Wave style**. Sixteen frequency bands drive the visualizer. In the original three styles, bass is on the left and treble on the right. **Ripple line** bends image details, **Echo lines** adds parallel contours, and **Rising pigment** sends a gradient of your chosen colour up from the wave.
+Select **Visualizer** in the main menu or the album menu. Enable **Show visualizer on atmosphere images** and choose a **Wave style**. All styles use sixteen frequency bands arranged from bass on the left to treble on the right. **Ripple line** bends image details, **Echo lines** adds parallel contours, and **Rising pigment** sends a gradient of your chosen colour up from the wave.
 
 Four more styles draw over the lower part of the artwork in the player and on the TV. **Division** stacks fine contours from the last few seconds of music. **Walldots** reflects a dotted spectrum across a rippling surface. **Runner** follows a winding grid through the peaks. **Sumi** layers soft ink washes at a slower pace. Use **Accent colour** to tint these styles or Rising pigment. Sensitivity, wave height and intensity are saved independently of the other image effects. The system’s reduced-motion setting disables animated effects.
 
