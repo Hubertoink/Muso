@@ -174,7 +174,7 @@
       <div class="menu-group" role="group" aria-labelledby="menuPlayback">
         <h2 id="menuPlayback">Playback &amp; display</h2>
         <button data-action="audio-output">Audio output</button>
-        <button data-action="eq">EQ</button>
+        <button data-action="eq">Visualizer</button>
         <button data-action="presenter">TV display</button>
         <button data-action="fullscreen" class="fullscreen-label">Enter fullscreen</button>
       </div>
@@ -388,11 +388,21 @@
   <div id="eq" class="modal animated-overlay hidden" inert role="dialog" aria-modal="true" aria-labelledby="eqTitle">
     <div class="modal-card">
       <div class="modal-scroll">
-        <h2 id="eqTitle">EQ Settings</h2>
+        <h2 id="eqTitle">Visualizer</h2>
         <p class="muted gpu-notice">Low GPU mode pauses the visualizer. Turn it off in Settings → Graphics to see it.</p>
         <label class="check"><input type="checkbox" id="spectrumToggle" /> Show visualizer on atmosphere images</label>
-        <label class="style-field">Wave style <select id="eqStyle"><option value="ripple">Ripple line</option><option value="pigment">Rising pigment</option><option value="echo">Echo lines</option></select></label>
-        <label id="eqColourRow" class="style-field">Pigment colour <input id="eqColour" type="color" value="#ee905f" /></label>
+        <label class="style-field">Wave style
+          <select id="eqStyle">
+            <option value="ripple">Ripple line</option>
+            <option value="pigment">Rising pigment</option>
+            <option value="echo">Echo lines</option>
+            <option value="division">Division</option>
+            <option value="walldots">Walldots</option>
+            <option value="runner">Runner</option>
+            <option value="sumi">Sumi</option>
+          </select>
+        </label>
+        <label id="eqColourRow" class="style-field">Accent colour <input id="eqColour" type="color" value="#ee905f" /></label>
         <label class="eq-slider">Sensitivity <input id="eqSensitivity" type="range" min="25" max="200" step="5" value="115"/><output for="eqSensitivity"></output></label>
         <label class="eq-slider">Wave height <input id="eqHeight" type="range" min="10" max="100" step="5" value="70"/><output for="eqHeight"></output></label>
         <label class="eq-slider">Intensity <input id="eqIntensity" type="range" min="0" max="100" step="5" value="80"/><output for="eqIntensity"></output></label>
@@ -652,6 +662,7 @@
     </svg>
     <div class="atmos"><div id="spectrumSurface"><div id="atmosPictures"><img id="atmosA" alt="" /><img id="atmosB" alt="" /></div></div><div id="lightFilter" aria-hidden="true"></div>
       <canvas id="spectrumPigment" width="192" height="280" aria-hidden="true"></canvas>
+      <canvas id="spectrumLandscape" aria-hidden="true"></canvas>
       <svg id="spectrumLine" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true"><path id="eqTrace" vector-effect="non-scaling-stroke"/><g id="eqEchoes" opacity=".55"><use href="#eqTrace" transform="translate(0 1.1)"/><use href="#eqTrace" transform="translate(0 2.5)" opacity=".52"/></g></svg>
       <canvas id="atmosGrain" aria-hidden="true"></canvas>
     </div>
@@ -688,7 +699,7 @@
     </button>
     <div id="albumMenu" class="popover hidden">
       <button id="fullscreenBtn"><svg aria-hidden="true"><use class="fullscreen-icon" href="icons/lucide.svg#maximize"/></svg><span class="fullscreen-label">Enter fullscreen</span></button>
-      <button id="albumEQ"><svg aria-hidden="true"><use href="icons/lucide.svg#audio-lines"/></svg>EQ Settings</button>
+      <button id="albumEQ"><svg aria-hidden="true"><use href="icons/lucide.svg#audio-lines"/></svg>Visualizer</button>
       <button id="albumHeos" type="button" class="hidden" aria-haspopup="dialog" aria-controls="heosVolumeDialog"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><circle cx="12" cy="15" r="4"/><circle cx="12" cy="7" r="1"/></svg>HEOS volume</button>
       <button id="showAtmosBtn" aria-pressed="false" disabled><svg aria-hidden="true"><use href="icons/lucide.svg#gallery-vertical-end"/></svg>Show Visual Atmospheres<svg class="check-icon" aria-hidden="true"><use href="icons/lucide.svg#check"/></svg></button>
       <button id="findAlbumCover"><svg aria-hidden="true"><use href="icons/lucide.svg#scan-search"/></svg>Find a higher-resolution cover</button>
@@ -745,6 +756,7 @@
   <div id="librarySaver" aria-hidden="true"><img alt=""><img alt=""></div>
 
   <script src="refraction.js"></script>
+  <script src="spectrum-landscape.js"></script>
   <script src="spectrum.js"></script>
   <script src="heos.js"></script>
   <script src="player-volume.js"></script>

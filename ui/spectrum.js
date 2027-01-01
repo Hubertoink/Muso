@@ -83,7 +83,7 @@ function createSpectrumView(invoke, listen, localRefraction, settingsChanged) {
       height:Number(height.value), sensitivity:Number(sensitivity.value)};
   }
   function apply() {
-    control('eqColourRow').classList.toggle('hidden', style.value !== 'pigment');
+    control('eqColourRow').classList.toggle('hidden', style.value !== 'pigment' && !landscapeStyles.includes(style.value));
     view.setSettings(settings());
   }
   toggle.checked = localStorage.getItem('muso.spectrum') === '1';
@@ -117,6 +117,7 @@ function createSpectrumRenderer(invoke, listen, localRefraction) {
   const pigment = control('spectrumPigment');
   const boundary = control('pigmentBoundary');
   const brush = pigment.getContext('2d');
+  const landscape = createSpectrumLandscape(control('spectrumLandscape'));
   const surface = document.getElementById('spectrumSurface');
   const line = document.getElementById('spectrumLine');
   const path = line.querySelector('path');
@@ -142,6 +143,7 @@ function createSpectrumRenderer(invoke, listen, localRefraction) {
     surface.classList.remove('active');
     line.style.opacity = '0';
     pigment.style.opacity = '0';
+    landscape.clear();
     levels.fill(0);
   }
   function sync() {
@@ -154,7 +156,7 @@ function createSpectrumRenderer(invoke, listen, localRefraction) {
   reduce.addEventListener('change', sync);
   document.addEventListener('visibilitychange', sync);
 
-  function draw(bands) {
+  function draw(bands, time) {
     const sensitivityGain = settings.sensitivity / 100;
     for (let i = 0; i < levels.length; i++) {
       const target = Math.min(1, bands[i] * sensitivityGain);
@@ -164,6 +166,10 @@ function createSpectrumRenderer(invoke, listen, localRefraction) {
     if (peak < .015) { clear(); return; }
     const gain = settings.intensity / 100;
     const reach = settings.height / 100;
+    if (landscapeStyles.includes(settings.style)) {
+      landscape.draw(settings.style, levels, time, reach, settings.colour, gain * Math.min(1, 2 * peak));
+      return;
+    }
     const painting = settings.style === 'pigment';
     if (painting) brush.clearRect(0, 0, pigment.width, pigment.height);
     const points = [];
@@ -222,9 +228,9 @@ function createSpectrumRenderer(invoke, listen, localRefraction) {
   listen('audio-spectrum', ({ payload: [id, bands] }) => {
     if (!active || id !== trackId || bands.length !== levels.length) return;
     latest = bands;
-    if (!drawFrame) drawFrame = requestAnimationFrame(() => {
+    if (!drawFrame) drawFrame = requestAnimationFrame(time => {
       drawFrame = 0;
-      draw(latest);
+      draw(latest, time);
     });
   });
   return {

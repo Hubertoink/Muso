@@ -1739,11 +1739,12 @@ test('the sidebar fits a short window and restores its headings when enlarged', 
   }
 });
 
-test('EQ closes back to the sidebar and an interrupted dismissal can reopen it', async () => {
+test('Visualizer closes back to the sidebar and an interrupted dismissal can reopen it', async () => {
   const menu = page.locator('#menu'), eq = page.locator('#eq');
+  assert.equal(await page.locator('#albumEQ').textContent(), 'Visualizer');
   await page.locator('#menuBtn').click();
-  await page.locator('[data-action=eq]').click();
-  await eq.waitFor();
+  await menu.getByRole('button', {name:'Visualizer', exact:true}).click();
+  await page.getByRole('dialog', {name:'Visualizer', exact:true}).waitFor();
   await page.keyboard.press('Escape');
   assert.ok(await eq.evaluate(el => el.inert));
   assert.ok(await page.locator('[data-action=eq]').evaluate(el => el === document.activeElement));
@@ -2849,6 +2850,47 @@ test('the cover waits for a decoded atmosphere and fades back with every queued 
   assert.ok(midFade.every(opacity => opacity > .4 && opacity < .6), 'the painting, main sleeve and three queued sleeves are visible halfway through the return fade');
 });
 
+test('landscape visualizers leave the artwork transparent between strokes and reset on pause', async () => {
+  await page.evaluate(() => {
+    $('album').classList.remove('hidden');
+    const view = createSpectrumView(async () => {}, (_, receive) => { window.drawBands = receive; }, null);
+    window.setVisualizer = view.setPlayback;
+    view.setPlayback(true, 42);
+    $('spectrumToggle').click();
+  });
+  const styles = ['division', 'walldots', 'runner', 'sumi'];
+  const renders = new Set();
+  for (const style of styles) {
+    const result = await page.evaluate(async style => {
+      $('eqStyle').value = style;
+      $('eqStyle').dispatchEvent(new Event('change'));
+      const layer = $('spectrumLandscape');
+      const send = async id => {
+        drawBands({payload:[id, Array.from({length:16}, (_, i) => .8 - i * .04)]});
+        await new Promise(requestAnimationFrame);
+      };
+      await send(41);
+      const stale = layer.style.opacity;
+      await send(42);
+      const {width, height} = layer;
+      const {data} = layer.getContext('2d').getImageData(0, 0, width, height);
+      let drawn = 0;
+      for (let i = 3; i < data.length; i += 4) if (data[i]) drawn++;
+      return {stale, opacity: Number(layer.style.opacity), fraction: drawn / (width * height),
+        colour: !$('eqColourRow').classList.contains('hidden'), saved: localStorage.getItem('muso.eqStyle'),
+        refracted: $('spectrumSurface').classList.contains('active')};
+    }, style);
+    assert.equal(result.stale, '0');
+    assert.ok(result.opacity > 0 && result.fraction > 0 && result.fraction < .5, style);
+    assert.equal(result.saved, style);
+    assert.ok(result.colour && !result.refracted);
+    renders.add(result.fraction);
+  }
+  assert.equal(renders.size, styles.length);
+  await page.evaluate(() => setVisualizer(false, 42));
+  assert.equal(await page.locator('#spectrumLandscape').evaluate(el => el.style.opacity), '0');
+});
+
 test('rising pigment follows its vector rim at full HD and at high pixel density', async () => {
   await page.setViewportSize({width:1920,height:1080});
   await page.evaluate(() => {
@@ -3353,8 +3395,17 @@ test('TV follows the playing track while the controller stays in the library', a
   await tv.waitForFunction(() => current.spectrum.style === 'pigment');
   await tv.evaluate(id => window.sendBands(id), firstId);
   await tv.waitForFunction(() => Number(getComputedStyle(document.getElementById('spectrumPigment')).opacity) > 0);
+  await page.evaluate(() => {
+    $('eqStyle').value = 'runner';
+    $('eqStyle').dispatchEvent(new Event('change'));
+  });
+  await tv.waitForFunction(() => current.spectrum.style === 'runner');
+  await tv.evaluate(id => window.sendBands(id), firstId);
+  await tv.waitForFunction(() => Number(document.getElementById('spectrumLandscape').style.opacity) > 0);
+  assert.equal(await tv.locator('#spectrumPigment').evaluate(el => el.style.opacity), '0');
   await page.evaluate(() => togglePlay());
   await tv.waitForFunction(() => !window.meterEnabled && getComputedStyle(document.getElementById('spectrumLine')).opacity === '0');
+  assert.equal(await tv.locator('#spectrumLandscape').evaluate(el => el.style.opacity), '0');
   await page.evaluate(() => togglePlay());
   await tv.waitForFunction(() => window.meterEnabled);
   await page.evaluate(() => window.emitPlayback('cover-intro-ended', state.playing.playbackId));
@@ -3364,6 +3415,7 @@ test('TV follows the playing track while the controller stays in the library', a
   assert.equal(await tv.locator('#artist').textContent(), 'Test');
   await tv.evaluate(async id => { window.sendBands(id); await new Promise(requestAnimationFrame); }, firstId);
   assert.equal(await tv.locator('#spectrumLine').evaluate(el => getComputedStyle(el).opacity),'0');
+  assert.equal(await tv.locator('#spectrumLandscape').evaluate(el => el.style.opacity), '0');
   await page.evaluate(() => {
     const style = document.getElementById('eqStyle');
     style.value = 'echo';
