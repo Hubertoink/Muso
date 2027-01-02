@@ -2724,7 +2724,7 @@ function displayAlbum(a, {animate = false, preview, previousLeft} = {}) {
   $('alTitle').textContent = a.title;
   showStyle(a.id);
   show($('albumMenu'), false);
-  $('atmosStatus').textContent = '';
+  aiActivity.refresh();
   show(view);
   show($('menuBtn'), false);
 
@@ -2741,6 +2741,7 @@ function closeAlbum() {
   view.classList.add('leaving');
   state.view = 'library';
   state.viewAlbum = null;
+  aiActivity.refresh();
   trackTimeline.sync();
   show($('menuBtn'));
   syncMini();
@@ -3127,7 +3128,7 @@ function stopAtmospheres() {
   }
 }
 
-const generating = new Set();
+const aiActivity = createAiActivity({ listen, currentAlbum: () => state.viewAlbum });
 async function paintingReady({ albumId, style, files }) {
   if (tvActive && state.playing?.album.id === albumId) syncTv(true);
   if (state.viewAlbum?.id !== albumId || !files.length) return;
@@ -3161,29 +3162,22 @@ async function generate(a, automatic = false) {
     $(aiEnabled ? 'keyInput2' : 'aiEnabled').focus({ preventScroll: true });
     return;
   }
-  if (generating.has(a.id)) return;
-  generating.add(a.id);
-  if (!automatic) toast(`Composing atmospheres for ${a.title}…`);
+  if (!aiActivity.start(a, automatic)) return;
   try {
     const files = await invoke('generate_atmospheres', { albumId: a.id, research: researchEnabled(), allowRepaint: repaintEnabled(), style,
       artistPersona: persona,
       imageSettings: { model: $('imageModel').value, resolution: $('imageResolution').value,
         influence: directions[influenceSlider.valueAsNumber][0] },
       onlyIfEmpty: automatic, count: automatic ? Number(playImageCount.value) : 3 });
-    if (!files.length) return;
-    paintingReady({ albumId: a.id, style, files });
+    if (!automatic || files.length) aiActivity.success(a.id);
+    if (files.length) paintingReady({ albumId: a.id, style, files });
   } catch (e) {
-    toast(String(e), 6000);
+    const message = aiActivity.fail(a.id, e);
+    toast(a.title + ' · ' + message.slice(0, 170), 8500);
   } finally {
-    generating.delete(a.id);
-    if (state.viewAlbum && state.viewAlbum.id === a.id) $('atmosStatus').textContent = '';
+    aiActivity.finish(a.id);
   }
 }
-listen('atmos-progress', ({ payload }) => {
-  if (state.viewAlbum && state.viewAlbum.id === payload.albumId) {
-    $('atmosStatus').textContent = `${payload.message} · ${payload.step}/${payload.total - 1}`;
-  }
-});
 
 /* ---------------- back navigation and keyboard ---------------- */
 

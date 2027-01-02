@@ -570,12 +570,12 @@ async fn generate_atmospheres(app: AppHandle, state: State<'_, AppState>, album_
     };
     let context = album_context(&app, &state, &key, &album, &tracks, research.unwrap_or(false), ContextFor::Images, |stage| {
         let message = match stage { "Researching" => "Researching the album", "Writing" => "Writing the album article", _ => "Saving the album article" };
-        let _ = app.emit("atmos-progress", ai::AtmosProgress { album_id: album_id.clone(), step: 0, total: count + 1, message: message.into() });
+        let _ = app.emit("atmos-progress", ai::AtmosProgress { rendering: false, album_id: album_id.clone(), step: 0, total: count + 1, message: message.into() });
     }).await?;
     let mut series = shared_atmos::Series::new(style);
     let mut allowed = 0usize;
-    let generated = ai::generate(&key, &album, &tracks, &state.data_dir, &context, references, direction, count, allow_repaint.unwrap_or(false), persona, image_settings.unwrap_or_default(), |step, message| {
-        let _ = app.emit("atmos-progress", ai::AtmosProgress { album_id: album_id.clone(), step, total: count+1, message: message.into() });
+    let generated = ai::generate(&key, &album, &tracks, &state.data_dir, &context, references, direction, count, allow_repaint.unwrap_or(false), persona, image_settings.unwrap_or_default(), |step, message, rendering| {
+        let _ = app.emit("atmos-progress", ai::AtmosProgress { rendering, album_id: album_id.clone(), step, total: count+1, message: message.into() });
     }, |files, name, technique, prompt, review| {
         let mut conn = state.db.lock().map_err(err)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;

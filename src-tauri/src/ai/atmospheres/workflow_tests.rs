@@ -64,8 +64,15 @@ fn run_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, bool, bool
 }
 
 fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, bool, bool)], expected_paints: usize, expected: &[&str], style: Option<Preset>, persona: PersonaChoice, images: ImageSettings) {
-    const SUBJECT: &str = "A framed close portrait with swept-back hair surrounded by oranges and dark leaves";
+    run_artwork_case(with_cover, allow_repaint, verdicts, expected_paints, expected, style, persona, images, false);
+}
+
+// The street fixture isolates photographic and spatial failures from the
+// existing duplicate, grounding and craft verdicts.
+fn run_artwork_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, bool, bool)], expected_paints: usize, expected: &[&str], style: Option<Preset>, persona: PersonaChoice, images: ImageSettings, street: bool) {
+    let subject = if street { "A broad street below a pale sky, with small pedestrians" } else { "A framed close portrait with swept-back hair surrounded by oranges and dark leaves" };
     let artbook = with_cover && matches!(images.influence, Influence::Cover | Influence::Inspired);
+    let photo = style.map_or(street, |p| matches!(p.key, "urbanphoto" | "landscapephoto"));
     let pause_persona = with_cover && images.influence == Influence::Cover;
     let direct = pause_persona && style.is_none();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -117,6 +124,9 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                     assert!(!parts[0]["text"].as_str().unwrap().contains("## Anwendung an den drei Pilotplatten"));
                     let input: Value = serde_json::from_str(parts[1]["text"].as_str().unwrap()).unwrap();
                     assert_eq!(input["visual_direction"], images.influence.direction(sends_cover.then_some(&Value::Null)));
+                    if street {
+                        assert_eq!(input["preferred_sources"], json!(["A2"]));
+                    }
                     let history = input.pointer("/medium/technique_history");
                     assert_eq!(input.get("artist_commission").is_some(), !pause_persona && matches!(persona, PersonaChoice::Assigned(_)));
                     let matching = !pause_persona && matches!(persona, PersonaChoice::MatchMusic);
@@ -149,7 +159,8 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                     assert_eq!(body.pointer("/response_format/json_schema/schema/properties/scenes/items/properties/variation").is_some(), artbook);
                     if artbook {
                         assert!(body["messages"][0]["content"].as_str().unwrap().contains(PLAN_ARTBOOK));
-                        plan["cover_subject"] = json!(SUBJECT);
+                        plan["cover_subject"] = json!(subject);
+                        plan["artwork"] = json!({"photograph":street,"people":if street {"incidental"} else {"principal"}});
                         for (i, focus) in ["The same sitter in profile", "A cluster of fruit", "A distant grove"].iter().enumerate() {
                             plan["scenes"][i]["variation"] = json!({
                                 "focus":focus,"main_subject":i == 0,
@@ -163,16 +174,28 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                         plan["cover_language"] = json!({"process":"Dry ink","light_and_colour":"Strong light",
                             "composition":"Opposing diagonals","visual_world":"Period dress"});
                     }
+                    if street {
+                        plan["technique"] = json!("photography");
+                        plan["style_direction"] = json!("Overcast street photograph");
+                        plan["cover_language"] = json!({"process":"Natural exposure","light_and_colour":"Overcast daylight",
+                            "composition":"Large sky","visual_world":"Urban street"});
+                        for s in plan["scenes"].as_array_mut().unwrap() {
+                            s["variation"]["focus"] = json!("Buildings at the corner");
+                            s["variation"]["changes"][2]["direction"] = json!("Foreground pavement and distant windows");
+                        }
+                        plan["scenes"][1]["variation"]["focus"] = json!("A hand gripping a latch");
+                    }
                     plan
                 }
                 "scene_review" => {
                     assert_eq!(parts.as_array().unwrap().iter().any(|p| p["type"] == "image_url"), with_cover);
                     let input: Value = serde_json::from_str(parts[1]["text"].as_str().unwrap()).unwrap();
                     assert_eq!(input["surface"], style.map_or(CUSTOM_SURFACE, |p| p.surface));
-                    assert_eq!(input["draft"]["cover_subject"].as_str(), artbook.then_some(SUBJECT));
+                    assert_eq!(input["draft"]["cover_subject"].as_str(), artbook.then_some(subject));
                     assert_eq!(input["visual_direction"], images.influence.direction(with_cover.then_some(&Value::Null)));
                     let edits = [3, 1, 2].map(|i| {
                         let mut edit = json!({"scene_number":i,"visible_detail":"Spacing between marks",
+                        "restaged_interaction":street && i == 3,
                         "emotional_reading":"The narrowing gap builds tension.","visual_prompt":format!("Scene {i}")});
                         if artbook { edit["confirmed_changes"] = json!(["viewpoint","placement","depth"]); }
                         edit
@@ -182,8 +205,19 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                 "paint" => {
                     assert_eq!(body["size"], api_size);
                     let prompt = body["prompt"].as_str().unwrap();
-                    assert!(!prompt.contains(SUBJECT));
-                    if artbook {
+                    assert!(!prompt.contains(subject));
+                    assert_eq!(prompt.contains(PHOTOGRAPH), photo);
+                    let simplified = street && (prompt.contains("Render only scene 3 ") ||
+                        (prompt.contains("Render only scene 2 ") && body["quality"] == "high"));
+                    if street {
+                        assert!(prompt.contains(INCIDENTAL));
+                        if simplified {
+                            assert!(!prompt.contains("gripping a latch") && !prompt.contains("narrow doorway"));
+                        }
+                        if body["quality"] == "high" {
+                            assert!(prompt.contains(if simplified { "Omit the failed physical interaction" } else { "Reshoot with natural lens" }));
+                        }
+                    } else if artbook {
                         assert!(prompt.contains("Leaves overlap the foreground"));
                         if !direct && body["quality"] == "high" {
                             assert!(prompt.contains("Recompose from a blank frame"));
@@ -195,10 +229,10 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                     }
                     assert!(!prompt.contains("Any people remain anonymous"));
                     if direct {
-                        assert_eq!(prompt.contains("same person's likeness"), prompt.contains("Render only scene 1 "));
+                        assert_eq!(prompt.contains("same person's likeness"), !street && prompt.contains("Render only scene 1 "));
                         let cover = image_part(&DynamicImage::new_rgb8(32, 32)).unwrap();
                         assert_eq!(body["images"], json!([{"image_url":cover["image_url"]["url"]}]));
-                        assert!(!prompt.contains("Opposing diagonals") && prompt.contains("Period dress"));
+                        assert!(!prompt.contains("Opposing diagonals") && prompt.contains(if street { "Urban street" } else { "Period dress" }));
                         assert!(!prompt.contains("Series descriptions") && !prompt.contains("data:image"));
                     } else {
                         assert!(body.get("images").is_none());
@@ -209,13 +243,15 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                     }
                     if pause_persona { assert!(!prompt.contains("commissioned for")); }
                     assert!(prompt.contains("Render only scene "));
-                    assert!(prompt.contains("Composition: Two figures stand shoulder to shoulder inside a narrow doorway."));
-                    assert!(prompt.contains("Emotional reading: The narrowing gap builds tension."));
-                    assert!(prompt.contains("Essential visible detail: Spacing between marks"));
+                    if !simplified {
+                        assert!(prompt.contains("Composition: Two figures stand shoulder to shoulder inside a narrow doorway."));
+                        assert!(prompt.contains("Emotional reading: The narrowing gap builds tension."));
+                        assert!(prompt.contains("Essential visible detail: Spacing between marks"));
+                    }
                     assert!(prompt.contains("Required visual features: Crisp lines and matte shadows"));
                     assert!(prompt.contains("Mood: restrained. Light: low side light. Palette: ochre, slate."));
                     assert!(prompt.contains(style.map_or(CUSTOM_SURFACE, |p| p.surface)));
-                    assert!(prompt.contains(style.map_or("Layered ink", |p| p.look)));
+                    assert!(prompt.contains(style.map_or(if street { "Overcast street photograph" } else { "Layered ink" }, |p| p.look)));
                     qualities.push(body["quality"].as_str().unwrap().to_owned());
                     json!({"data":[{"b64_json":encoded}]})
                 }
@@ -229,8 +265,11 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                     let input: Value = serde_json::from_str(parts[0]["text"].as_str().unwrap()).unwrap();
                     assert_eq!(input["surface"], style.map_or(CUSTOM_SURFACE, |p| p.surface));
                     assert_eq!(input["visual_direction"], images.influence.direction(with_cover.then_some(&Value::Null)));
-                    assert_eq!(input["visible_detail"], "Spacing between marks");
+                    assert_eq!(input["visible_detail"], if street && qualities.len() == 4 { "Revised scene" } else { "Spacing between marks" });
+                    assert_eq!(body.pointer("/response_format/json_schema/schema/properties/photographic_match").is_some(), photo);
+                    assert!(body.pointer("/response_format/json_schema/schema/properties/physically_coherent").is_some());
                     assert_eq!(input["anchor"], "credits");
+                    assert_eq!(input["cited_sources"], json!([]));
                     assert_eq!(input["target"] == "Revised scene", qualities.last().unwrap() == "high");
                     if input["target"] == "Scene 1" {
                         assert_eq!(input["previous_scenes"], json!([]));
@@ -246,13 +285,20 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                             let brief: Value = serde_json::from_str(parts[1]["text"].as_str().unwrap()).unwrap();
                             assert_eq!(brief["variation"]["main_subject"], false);
                         }
-                        assert!(parts.iter().any(|part| part["text"].as_str().is_some_and(|s| s.contains(SUBJECT))));
+                        assert!(parts.iter().any(|part| part["text"].as_str().is_some_and(|s| s.contains(subject))));
                     }
                     assert_eq!(body.pointer("/response_format/json_schema/schema/properties/cover_staging_matches").is_some(), direct);
-                    let mut review = json!({"near_duplicate":duplicate && !artbook,"grounded":grounded,"mood_matches":true,"craft_ok":craft,"explicit_violation":!craft,
+                    let mut review = json!({"physically_coherent":!street || input["target"] != "Scene 2",
+                        "physical_evidence":"Hand on opposite side of glass","near_duplicate":duplicate && !artbook,"grounded":grounded,"mood_matches":true,"craft_ok":craft,"explicit_violation":!craft,
                         "new_subject":"Foreground silhouette","style_matches":true,"style_evidence":"Matte shadows",
                         "visible_musical_detail":"Spacing","repeats_scene":false,
                         "reason":"Visual audit","replacement":"Revised scene"});
+                    if street && input["target"] == "Scene 1" {
+                        review["style_evidence"] = json!("Brush strokes on the buildings");
+                    }
+                    if photo {
+                        review["photographic_match"] = json!(!street || input["target"] != "Scene 1");
+                    }
                     if artbook {
                         review["cover_subject_matches"] = json!(true);
                         // Too few real changes must trigger a repaint even when the
@@ -303,19 +349,30 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
     }
     let mut prompts = Vec::new();
     let mut saved_reviews = Vec::new();
+    let mut evidence = json!({"tracks":["a","b","c"]});
+    if street {
+        // A release can have research without a useful musical description.
+        evidence["research"] = json!({"anchors":[
+            {"id":"A1","kind":"era","claim":"Independent release"},
+            {"id":"A2","kind":"production","claim":"Produced by the group"},
+            {"id":"A3","kind":"reception","claim":"Reviewed on release"}
+        ]});
+    }
     let result = tauri::async_runtime::block_on(generate_set(
         &api,
         "Test",
-        &json!({"tracks":["a","b","c"]}),
+        &evidence,
         &refs,
         temp.path(),
         style,
         3,
         allow_repaint,
         persona,
-        |_, _| {},
+        |_, message, rendering| {
+            assert_eq!(rendering, matches!(message, "Generating image" | "Refining image"));
+        },
         |files, medium, technique, prompt, review| {
-            assert_eq!(technique, "monotype");
+            assert_eq!(technique, if street { "photography" } else { "monotype" });
             assert_eq!(medium, style.map_or("Monotype", |p| p.label));
             assert_eq!(files.len(), saved_reviews.len() + 1);
             assert_eq!(review.reason.is_some(), !review.allowed);
@@ -334,6 +391,10 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
     assert_eq!(result.unwrap().len(), expected_paints);
     assert_eq!(temp.path().join("atmos").read_dir().unwrap().count(), expected_paints);
     assert_eq!(saved_reviews.iter().filter(|r| r.repaint).count(), expected_paints - 3);
+    if street {
+        assert_eq!(saved_reviews[0].reason.as_deref(), Some("Brush strokes on the buildings"));
+        assert_eq!(saved_reviews[2].reason.as_deref(), Some("Hand on opposite side of glass"));
+    }
     assert_eq!(prompts.len(), expected.len());
     for (prompt, scene) in prompts.iter().zip(expected) {
         assert!(prompt.split("Keep the other scenes out of this frame. ").nth(1).unwrap().starts_with(scene), "{prompt} should contain {scene}");
@@ -378,7 +439,7 @@ fn full_hd_crop_preserves_the_entire_width_and_centres_vertically() {
 #[test]
 fn every_render_has_the_full_ordered_series_and_one_target() {
     let scene: Scene = serde_json::from_value(tests::fixture_scene("Ochre strata")).unwrap();
-    let look = Look { reference_url: None, cover_subject: None, medium: "Ink".into(), surface: "Matte", portrait: "Ochre".into() };
+    let look = Look { reference_url: None, photographic: false, people: None, cover_subject: None, medium: "Ink".into(), surface: "Matte", portrait: "Ochre".into() };
     for count in 3..=5 {
         let series: Vec<_> = (1..=count).map(|n| format!("Composition {n}")).collect();
         for index in 0..count {
@@ -398,6 +459,13 @@ fn every_render_has_the_full_ordered_series_and_one_target() {
 fn manual_style_applies_its_look_and_surface_even_when_the_planner_proposes_another_medium() {
     let artist = resolve_persona(Some("Editorial illustrator"), false).unwrap();
     run_styled_case(true, false, &[(false, true, true); 3], 3, &["Scene 1", "Scene 2", "Scene 3"], preset("landscapephoto"), artist, ImageSettings::default());
+}
+
+#[test]
+fn street_photo_rejects_painted_surfaces_and_impossible_contact_even_with_good_craft() {
+    let images = ImageSettings { influence: Influence::Cover, ..Default::default() };
+    run_artwork_case(true, true, &[(false, true, true); 5], 5,
+        &["Revised scene", "Revised scene", "Scene 3"], None, PersonaChoice::Off, images, true);
 }
 
 #[test]

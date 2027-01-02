@@ -748,9 +748,28 @@
       </div>
     </div>
     <button type="button" id="paintingCredit" aria-haspopup="dialog" aria-controls="promptDialog" hidden disabled><span id="paintingTitle"></span><span id="paintingByline"></span></button>
-    <div id="atmosStatus" class="status"></div>
   </section>
 
+  <div id="aiFooter" hidden>
+    <div id="atmosStatus" class="status" role="status" aria-atomic="true"></div>
+    <button id="atmosFailure" type="button" aria-haspopup="dialog" aria-controls="generationError" hidden>Generation stopped · Show details</button>
+    <canvas id="aiGrain" hidden width="520" height="48" aria-hidden="true"></canvas>
+  </div>
+  <dialog id="generationError" class="modal-card library-dialog from-player" aria-labelledby="generationErrorTitle">
+    <header class="settings-header">
+      <h2 id="generationErrorTitle">Image generation stopped</h2>
+      <button type="button" class="x-button settings-dismiss" aria-label="Close"></button>
+    </header>
+    <div class="modal-scroll">
+      <p id="generationErrorAlbum"></p>
+      <p id="generationErrorStage"></p>
+      <p id="generationErrorReason"></p>
+    </div>
+    <footer class="modal-actions">
+      <button type="button" class="link" id="dismissGenerationError">Dismiss message</button>
+      <button type="button" class="pill" id="closeGenerationError">Close</button>
+    </footer>
+  </dialog>
   <div id="crateTray" aria-hidden="true"><div id="trayCrates"></div></div>
   <div id="toast"></div>
   <div id="librarySaver" aria-hidden="true"><img alt=""><img alt=""></div>
@@ -770,6 +789,7 @@
   <script src="pointer-hover.js"></script>
   <script src="back-navigation.js"></script>
   <script src="generated-gallery.js"></script>
+  <script src="ai-activity.js"></script>
   <script src="main.js"></script>
 </body>
 </html>

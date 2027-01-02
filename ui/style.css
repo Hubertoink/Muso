@@ -706,7 +706,9 @@ body:has(#coverConfirm[open]) #coverSearchStatus { visibility: hidden; }
 }
 .cover-stack {
   position: relative; isolation: isolate; flex: none;
-  width: min(60vh, 62vw); height: min(60vh, 62vw);
+  /* Keep a single footer row clear on short screens, even before a job starts. */
+  --cover-side: min(60vh, 62vw, max(180px, 100vh - 282px));
+  width: var(--cover-side); height: var(--cover-side);
   --first-offset: min(46%, calc((100vw - 100%) / 2 - 10px));
   --queue-step: min(24%, calc((100vw - 100% - var(--first-offset) - 24px) / 4));
   opacity: var(--motion-opacity);
@@ -974,7 +976,35 @@ body:has(#coverConfirm[open]) #coverSearchStatus { visibility: hidden; }
 #defaultStyleChoice[aria-pressed=true] { color: var(--ink); }
 #defaultStyleChoice[aria-pressed=true]::before { content: '✓ '; color: var(--accent); }
 .card-picker button:focus-visible { outline: 2px solid var(--ink); outline-offset: -3px; }
-#atmosStatus { position: absolute; left: 0; right: 0; bottom: 18px; text-align: center; z-index: 5; }
+#aiFooter {
+  position: fixed; bottom: max(4px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
+  display: grid; place-items: center; min-height: 26px;
+  width: min(440px, 52vw); z-index: 56; pointer-events: none; text-align: center;
+}
+#aiFooter[hidden], #aiFooter [hidden], #atmosStatus:empty { display: none; }
+#aiFooter > * { grid-area: 1 / 1; }
+#aiGrain { display: block; width: min(320px, 100%); height: 26px; }
+#atmosStatus:not(:empty) ~ #aiGrain { opacity: .63; }
+#atmosStatus {
+  z-index: 1; width: 100%; min-width: 0; color: var(--ink); font-size: 10px; line-height: 15px; letter-spacing: .07em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 2px #000, 0 0 4px #000, 0 0 10px #000;
+}
+#atmosFailure {
+  pointer-events: auto; padding: 8px 14px; border-radius: 20px;
+  font: 12px var(--sans); color: var(--ink); background: #171615eb; border: 1px solid #ffffff24;
+}
+#atmosFailure::before {
+  content: ''; display: inline-block; vertical-align: 1px; border-radius: 50%;
+  margin-right: 8px; width: 7px; height: 7px; background: var(--accent);
+}
+#atmosFailure:is(:hover, :focus-visible) { border-color: var(--accent); }
+#generationError { width: min(56ch, 90vw); --card-pad-x: 20px; }
+#generationErrorStage { color: #ff9165; margin: 4px 0 12px; }
+#generationErrorReason { overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+#generationError .modal-actions { margin: 0; padding: 10px var(--card-pad-x); justify-content: space-between; }
+body:has(#aiFooter:not([hidden])) #toast { bottom: 52px; overflow-wrap: anywhere; }
+body:has(#atmosStatus:not(:empty), #atmosFailure:not([hidden])) #paintingCredit { max-width: 22vw; }
+body:has(.modal:not(.hidden)) #atmosFailure { visibility: hidden; pointer-events: none; }
 #paintingCredit {
   position: absolute; bottom: max(20px, env(safe-area-inset-bottom)); left: max(20px, env(safe-area-inset-left));
   max-width: min(32vw, 32em); z-index: 4; pointer-events: none;

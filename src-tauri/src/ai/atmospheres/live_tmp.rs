@@ -63,7 +63,7 @@ fn live_cover_trial() -> Result<(), String> {
     };
     std::fs::File::create_new(out.join("started")).map_err(crate::err)?;
     tauri::async_runtime::block_on(generate_set(&api, &album.title, &evidence, &refs, &out, None, 3,
-        false, PersonaChoice::MatchMusic, |step, msg| eprintln!("[{step}] {msg}"),
+        false, PersonaChoice::MatchMusic, |step, msg, _| eprintln!("[{step}] {msg}"),
         |files, style, _, prompt, review| {
             if !review.allowed { return Ok(()); }
             std::fs::write(out.join(format!("accepted-{}.txt", files.len())), format!("{style}\n{prompt}")).map_err(crate::err)
@@ -99,7 +99,7 @@ fn live_three_albums() {
             std::fs::write(out.join(format!("{id}-research.txt")), &context.research).unwrap();
             let mut log = String::new();
             let files = generate(&key, &album, &tracks, dir.path(), &context, refs, None, 3, false, PersonaChoice::Off, ImageSettings::default(),
-                |step, msg| eprintln!("[{}] {step} {msg}", album.title),
+                |step, msg, _| eprintln!("[{}] {step} {msg}", album.title),
                 |files, name, _, prompt, _| { log += &format!("== {} · {name}\n{prompt}\n\n", files.len()); Ok(()) }).await?;
             std::fs::write(out.join(format!("{id}-prompts.txt")), &log).unwrap();
             for (i, f) in files.iter().enumerate() {

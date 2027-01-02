@@ -157,6 +157,7 @@ pub fn research_parts(research: &str) -> (&str, Option<Vec<Value>>) {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct AtmosProgress {
+    pub rendering: bool,
     pub album_id: String,
     pub step: usize,
     pub total: usize,
@@ -175,12 +176,23 @@ async fn post_to(client: &reqwest::Client, key: &str, url: &str, body: Value) ->
         .json(&body)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            if e.is_timeout() { "The OpenAI request timed out.".to_owned() }
+            else if e.is_connect() { "Could not connect to OpenAI. Check your internet connection.".to_owned() }
+            else { e.to_string() }
+        })?;
     let status = resp.status();
-    let v: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let v: Value = resp.json().await.map_err(|e| {
+        if e.is_timeout() { "Timed out while receiving the OpenAI response.".to_owned() }
+        else { format!("OpenAI {status} returned an unreadable response.") }
+    })?;
     if !status.is_success() {
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err("OpenAI rejected the API key. Check your key in AI Features.".into());
+        }
         let msg = v["error"]["message"].as_str().unwrap_or("request failed");
-        return Err(format!("OpenAI {status}: {msg}"));
+        let safe = if key.is_empty() { msg.to_owned() } else { msg.replace(key, "[redacted]") };
+        return Err(format!("OpenAI {status}: {safe}"));
     }
     Ok(v)
 }

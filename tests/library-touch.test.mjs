@@ -23,6 +23,7 @@ beforeEach(async () => {
     const events = new Map();
     window.testHeos = async () => ({players:[],groups:[],output:null});
     window.emitPlayback = (name, payload) => events.get(name)({ payload });
+    window.emitBackgroundAi = active => events.get('ai-activity')?.({payload:active});
     window.dateAlbum = (index, timestamp) => { albums[index].first_seen = timestamp; };
     window.refreshLibrary = () => {
       albums[19].title = 'Updated record';
@@ -137,6 +138,7 @@ beforeEach(async () => {
         if (command === 'painting_credit') return window.testCredits?.[args.file] ?? null;
         if (command === 'generate_atmospheres') {
           (window.generationRequests ??= []).push(args);
+          if (window.generateTestImages) return window.generateTestImages(args);
           return [];
         }
       } },
@@ -1285,6 +1287,140 @@ test('Enable AI and the masked key come first and switching off preserves local 
   assert.ok(await page.locator('#generateOnPlay').isEnabled());
   assert.ok(await page.locator('#generateOnPlay').isChecked());
   assert.ok(await page.locator('#aiGenerateBtn').isEnabled());
+});
+
+test('AI grain appears only during rendering and failed generations keep a readable album-specific explanation', async () => {
+  await page.evaluate(() => {
+    sessionStorage.setItem('ai_enabled', '1');
+    sessionStorage.setItem('test.envKey', 'yes');
+    window.generateTestImages = () => new Promise((resolve, reject) => { window.rejectGeneration = reject; });
+  });
+  await page.locator('#crate .sleeve[data-index="20"]').click();
+  await page.locator('#alTrack button').waitFor();
+  await page.locator('#album').evaluate(el => Promise.all(el.getAnimations().map(anim => anim.finished)));
+  const positions = () => page.evaluate(() => ['.cover-stack','#alTitle','#playBtn'].map(selector => {
+    const {x,y,width,height} = document.querySelector(selector).getBoundingClientRect();
+    return [x,y,width,height];
+  }));
+  const before = await positions();
+  await page.evaluate(() => { generate(state.viewAlbum); });
+  const grain = page.locator('#aiGrain'), status = page.locator('#atmosStatus');
+  await status.waitFor();
+  assert.equal(await grain.isVisible(), false);
+  const stage = (message, rendering) => page.evaluate(({message, rendering}) => {
+    window.emitPlayback('atmos-progress', {albumId:state.viewAlbum.id, message, rendering, step:2, total:4});
+  }, {message, rendering});
+  await stage('Generating image', true);
+  await grain.waitFor();
+  await page.evaluate(() => {
+    window.emitBackgroundAi(true);
+    window.emitBackgroundAi(false);
+  });
+  assert.equal(await status.textContent(), 'Generating image · 2/3');
+  assert.deepEqual(await positions(), before);
+  const frame = () => grain.evaluate(el => el.toDataURL());
+  const first = await frame();
+  await page.waitForTimeout(170);
+  assert.notEqual(await frame(), first);
+  for (const [width, height] of [[1200,800],[820,560]]) {
+    await page.setViewportSize({width,height});
+    const box = await grain.boundingBox();
+    assert.ok(Math.abs(box.x + box.width / 2 - width / 2) < 1);
+    assert.ok(box.y + box.height <= height);
+    const play = await page.locator('#playBtn').boundingBox();
+    const label = await status.boundingBox();
+    assert.ok(Math.abs(label.y + label.height / 2 - box.y - box.height / 2) < 1);
+    assert.ok(play.y + play.height <= label.y, JSON.stringify({play,label}));
+  }
+  const renderedY = (await status.boundingBox()).y;
+  await stage('Reviewing image', false);
+  assert.equal(await grain.isVisible(), false);
+  assert.equal((await status.boundingBox()).y, renderedY);
+  await stage('Refining image', true);
+  assert.ok(await grain.isVisible());
+  await stage('Saving image', false);
+  assert.equal(await grain.isVisible(), false);
+  await stage('Generating image', true);
+  await page.evaluate(() => window.rejectGeneration('Network timeout sk-abcdefg12345'));
+  await page.locator('#atmosFailure').waitFor();
+  assert.equal(await grain.isVisible(), false);
+  await page.reload();
+  await page.locator('#crate .sleeve[data-index="20"]').click();
+  await page.locator('#atmosFailure').click();
+  assert.equal(await page.locator('#generationErrorStage').textContent(), 'Generating image · 2/3');
+  assert.equal(await page.locator('#generationErrorReason').textContent(), 'Network timeout [redacted]');
+  await page.locator('#closeGenerationError').click();
+  await page.locator('#atmosFailure').click();
+  await page.locator('#dismissGenerationError').click();
+  assert.equal(await page.locator('#aiFooter').isVisible(), false);
+});
+
+test('AI grain respects reduced motion and overlapping work across albums', async () => {
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.evaluate(() => {
+    window.generateTestImages = args => new Promise(resolve => {
+      (window.completeImages ??= {})[args.albumId] = () => resolve([]);
+    });
+    generate(state.albums[0], true);
+    generate(state.albums[1], true);
+    generate(state.albums[1], true);
+  });
+  assert.equal(await page.locator('#aiFooter').isVisible(), false);
+  await page.evaluate(() => {
+    for (const album of state.albums.slice(0, 2)) {
+      window.emitPlayback('atmos-progress', {albumId:album.id, message:'Planning scenes', rendering:false, step:0, total:4});
+    }
+  });
+  assert.equal(await page.locator('#aiGrain').isVisible(), false);
+  await page.evaluate(() => {
+    for (const album of state.albums.slice(0, 2)) {
+      window.emitPlayback('atmos-progress', {albumId:album.id, message:'Generating image', rendering:true, step:1, total:4});
+    }
+  });
+  await page.locator('#aiGrain').waitFor();
+  const frame = () => page.locator('#aiGrain').evaluate(el => el.toDataURL());
+  const first = await frame();
+  await page.waitForTimeout(160);
+  assert.equal(await frame(), first);
+  assert.equal(await page.evaluate(() => window.generationRequests.length), 2);
+  await page.evaluate(() => window.completeImages[state.albums[0].id]());
+  assert.ok(await page.locator('#aiGrain').isVisible());
+  await page.evaluate(() => {
+    window.emitBackgroundAi(true);
+    window.completeImages[state.albums[1].id]();
+  });
+  assert.equal(await page.locator('#aiGrain').isVisible(), false);
+  await page.evaluate(() => window.emitBackgroundAi(false));
+  assert.equal(await page.locator('#aiFooter').isVisible(), false);
+});
+
+test('AI grain never appears when playback only checks for saved atmospheres', async () => {
+  await page.evaluate(() => {
+    sessionStorage.setItem('ai_enabled', '1');
+    sessionStorage.setItem('test.envKey', 'yes');
+    localStorage.setItem('muso.generateOnPlay', '1');
+  });
+  await page.reload();
+  await page.evaluate(() => {
+    window.flashes = 0;
+    new MutationObserver(() => window.flashes++).observe(document.querySelector('#aiGrain'), {attributeFilter:['hidden']});
+    window.emitBackgroundAi(true);
+  });
+  await page.locator('#crate .sleeve[data-index="20"]').click();
+  await page.locator('#alTrack button').waitFor();
+  await page.evaluate(() => {
+    window.emitBackgroundAi(false);
+    window.generateTestImages = () => new Promise(resolve => { window.skipGeneration = () => resolve([]); });
+    window.emitPlayback('track-started', state.playing.playbackId);
+  });
+  await page.waitForFunction(() => !!window.skipGeneration);
+  assert.equal(await page.locator('#aiFooter').isVisible(), false);
+  await page.evaluate(() => window.skipGeneration());
+  await page.evaluate(() => window.emitPlayback('atmos-progress', {
+    albumId:state.viewAlbum.id, message:'Generating image', rendering:true, step:1, total:4
+  }));
+  assert.equal(await page.evaluate(() => window.flashes), 0);
+  assert.equal(await page.locator('#aiFooter').isVisible(), false);
 });
 
 test('disabled AI blocks playback generation and redirects manual generation to the switch', async () => {
