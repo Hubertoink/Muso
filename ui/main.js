@@ -1704,8 +1704,8 @@ const directions = [
   ['research', 'Research-led', 'Album and track details lead. The cover can add a subtle accent.'],
   ['accent', 'Cover accents', 'The music leads. One feature of the cover, such as a colour contrast, ties the scenes together.'],
   ['balanced', 'Balanced', 'The cover and the music shape the look together. Album details guide each new scene.'],
-  ['inspired', 'Cover-inspired', 'The images borrow the cover’s technique, colours and sense of space. The music guides the subject.'],
-  ['cover', 'Cover style', 'Muso sends the cover as a style reference for each new scene. The artist persona is paused. Image input charges apply.'],
+  ['inspired', 'Cover-inspired', 'Explore new scenes in the cover’s visual world. Its people and motifs can recur, but each image gets a new composition.'],
+  ['cover', 'Cover style', 'Create an album artbook. The main subject returns in a new composition. Other scenes can focus on details or surroundings. Muso sends the cover as a reference and pauses the artist persona. Image input charges apply.'],
 ];
 const savedDirection = localStorage.getItem('muso.coverInfluence');
 influenceSlider.value = Math.max(0, directions.findIndex(([key]) => key === savedDirection));
@@ -1728,7 +1728,7 @@ function showDirection(id) {
   if (album && !album.art && key !== 'research') {
     help = 'This album has no cover. Muso will use the album and track details with your usual style and persona settings.';
   } else if (override && key === 'cover') {
-    help = 'Your ' + override + ' preset sets the technique. Muso uses the cover in planning and pauses the artist persona. Choose the default style to send the cover to the image model.';
+    help = 'Your ' + override + ' preset sets the technique. Muso describes selected motifs for each new composition and pauses the artist persona. Choose the default style to send the cover directly to the image model.';
   } else if (override && key !== 'research') {
     help += ' Your ' + override + ' preset keeps its technique and surface.';
   }

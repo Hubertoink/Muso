@@ -64,6 +64,8 @@ fn run_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, bool, bool
 }
 
 fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, bool, bool)], expected_paints: usize, expected: &[&str], style: Option<Preset>, persona: PersonaChoice, images: ImageSettings) {
+    const SUBJECT: &str = "A framed close portrait with swept-back hair surrounded by oranges and dark leaves";
+    let artbook = with_cover && matches!(images.influence, Influence::Cover | Influence::Inspired);
     let pause_persona = with_cover && images.influence == Influence::Cover;
     let direct = pause_persona && style.is_none();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -143,6 +145,20 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                         "style_reason":"Documented printing","style_name":"Monotype","technique":"monotype","style_direction":"Layered ink",
                         "scenes":[tests::fixture_scene("First scene"),tests::fixture_scene("Second scene"),tests::fixture_scene("Third scene")]});
                     if matching { plan["artist_persona"] = json!("Mangaka"); }
+                    assert_eq!(body.pointer("/response_format/json_schema/schema/properties/cover_subject").is_some(), artbook);
+                    assert_eq!(body.pointer("/response_format/json_schema/schema/properties/scenes/items/properties/variation").is_some(), artbook);
+                    if artbook {
+                        assert!(body["messages"][0]["content"].as_str().unwrap().contains(PLAN_ARTBOOK));
+                        plan["cover_subject"] = json!(SUBJECT);
+                        for (i, focus) in ["The same sitter in profile", "A cluster of fruit", "A distant grove"].iter().enumerate() {
+                            plan["scenes"][i]["variation"] = json!({
+                                "focus":focus,"main_subject":i == 0,
+                                "changes":[{"axis":"viewpoint","direction":(["Low angle","Overhead","Eye level"][i])},
+                                    {"axis":"placement","direction":"Offset to the right"},
+                                    {"axis":"depth","direction":"Leaves overlap the foreground"}]
+                            });
+                        }
+                    }
                     if direct {
                         plan["cover_language"] = json!({"process":"Dry ink","light_and_colour":"Strong light",
                             "composition":"Opposing diagonals","visual_world":"Period dress"});
@@ -153,22 +169,43 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                     assert_eq!(parts.as_array().unwrap().iter().any(|p| p["type"] == "image_url"), with_cover);
                     let input: Value = serde_json::from_str(parts[1]["text"].as_str().unwrap()).unwrap();
                     assert_eq!(input["surface"], style.map_or(CUSTOM_SURFACE, |p| p.surface));
+                    assert_eq!(input["draft"]["cover_subject"].as_str(), artbook.then_some(SUBJECT));
                     assert_eq!(input["visual_direction"], images.influence.direction(with_cover.then_some(&Value::Null)));
-                    let edits = [3, 1, 2].map(|i| json!({"scene_number":i,"visible_detail":"Spacing between marks",
-                        "emotional_reading":"The narrowing gap builds tension.","visual_prompt":format!("Scene {i}")}));
+                    let edits = [3, 1, 2].map(|i| {
+                        let mut edit = json!({"scene_number":i,"visible_detail":"Spacing between marks",
+                        "emotional_reading":"The narrowing gap builds tension.","visual_prompt":format!("Scene {i}")});
+                        if artbook { edit["confirmed_changes"] = json!(["viewpoint","placement","depth"]); }
+                        edit
+                    });
                     json!({"scenes":edits})
                 }
                 "paint" => {
                     assert_eq!(body["size"], api_size);
                     let prompt = body["prompt"].as_str().unwrap();
+                    assert!(!prompt.contains(SUBJECT));
+                    if artbook {
+                        assert!(prompt.contains("Leaves overlap the foreground"));
+                        if !direct && body["quality"] == "high" {
+                            assert!(prompt.contains("Recompose from a blank frame"));
+                        }
+                        if prompt.contains("Render only scene 2 ") {
+                            assert!(prompt.contains("A cluster of fruit") && prompt.contains("Overhead"));
+                            assert!(!prompt.contains("same person's likeness") && !prompt.contains("same sitter"));
+                        }
+                    }
+                    assert!(!prompt.contains("Any people remain anonymous"));
                     if direct {
+                        assert_eq!(prompt.contains("same person's likeness"), prompt.contains("Render only scene 1 "));
                         let cover = image_part(&DynamicImage::new_rgb8(32, 32)).unwrap();
                         assert_eq!(body["images"], json!([{"image_url":cover["image_url"]["url"]}]));
-                        assert!(prompt.contains("Opposing diagonals") && prompt.contains("Period dress"));
+                        assert!(!prompt.contains("Opposing diagonals") && prompt.contains("Period dress"));
                         assert!(!prompt.contains("Series descriptions") && !prompt.contains("data:image"));
                     } else {
                         assert!(body.get("images").is_none());
-                        for i in 1..=3 { assert!(prompt.contains(&format!("\n{i}. "))); }
+                        assert_eq!(prompt.contains("Series descriptions"), !artbook);
+                        if !artbook {
+                            for i in 1..=3 { assert!(prompt.contains(&format!("\n{i}. "))); }
+                        }
                     }
                     if pause_persona { assert!(!prompt.contains("commissioned for")); }
                     assert!(prompt.contains("Render only scene "));
@@ -202,11 +239,28 @@ fn run_styled_case(with_cover: bool, allow_repaint: bool, verdicts: &[(bool, boo
                         assert_eq!(input["previous_scenes"], json!(["Foreground silhouette", "Foreground silhouette"]));
                     }
                     let (duplicate, grounded, craft) = reviews.next().expect("review budget exceeded");
+                    assert_eq!(body.pointer("/response_format/json_schema/schema/properties/cover_subject_matches").is_some(), artbook);
+                    assert_eq!(body.pointer("/response_format/json_schema/schema/properties/visible_changes").is_some(), artbook);
+                    if artbook {
+                        if input["target"] == "Scene 2" {
+                            let brief: Value = serde_json::from_str(parts[1]["text"].as_str().unwrap()).unwrap();
+                            assert_eq!(brief["variation"]["main_subject"], false);
+                        }
+                        assert!(parts.iter().any(|part| part["text"].as_str().is_some_and(|s| s.contains(SUBJECT))));
+                    }
                     assert_eq!(body.pointer("/response_format/json_schema/schema/properties/cover_staging_matches").is_some(), direct);
-                    let mut review = json!({"near_duplicate":duplicate && !direct,"grounded":grounded,"mood_matches":true,"craft_ok":craft,"explicit_violation":!craft,
+                    let mut review = json!({"near_duplicate":duplicate && !artbook,"grounded":grounded,"mood_matches":true,"craft_ok":craft,"explicit_violation":!craft,
                         "new_subject":"Foreground silhouette","style_matches":true,"style_evidence":"Matte shadows",
                         "visible_musical_detail":"Spacing","repeats_scene":false,
                         "reason":"Visual audit","replacement":"Revised scene"});
+                    if artbook {
+                        review["cover_subject_matches"] = json!(true);
+                        // Too few real changes must trigger a repaint even when the
+                        // model did not flag the result as a duplicate.
+                        review["visible_changes"] = if duplicate && !direct {
+                            json!(["viewpoint","depth"])
+                        } else { json!(["viewpoint","placement","depth"]) };
+                    }
                     if direct {
                         review["cover_process_matches"] = json!(true);
                         review["cover_staging_matches"] = json!(!duplicate);
@@ -324,7 +378,7 @@ fn full_hd_crop_preserves_the_entire_width_and_centres_vertically() {
 #[test]
 fn every_render_has_the_full_ordered_series_and_one_target() {
     let scene: Scene = serde_json::from_value(tests::fixture_scene("Ochre strata")).unwrap();
-    let look = Look { reference_url: None, medium: "Ink".into(), surface: "Matte", portrait: "Ochre".into() };
+    let look = Look { reference_url: None, cover_subject: None, medium: "Ink".into(), surface: "Matte", portrait: "Ochre".into() };
     for count in 3..=5 {
         let series: Vec<_> = (1..=count).map(|n| format!("Composition {n}")).collect();
         for index in 0..count {

@@ -2153,8 +2153,9 @@ test('visual direction follows the cover, preserves explicit styles and never tu
   });
   assert.equal(await page.locator('#aiPersona').isDisabled(), true);
   assert.equal(await page.locator('#albumPersona').textContent(), 'Paused · Cover style');
-  assert.match(await page.locator('#directionHelp').textContent(), /style reference/);
+  assert.match(await page.locator('#directionHelp').textContent(), /album artbook.*new composition.*details or surroundings/);
   await slider.press('ArrowLeft');
+  assert.match(await page.locator('#directionHelp').textContent(), /people and motifs can recur.*new composition/);
   assert.equal(await page.locator('#aiPersona').isEnabled(), true);
   assert.equal(await page.locator('#aiPersona').textContent(), 'Scenographer');
   await slider.press('ArrowRight');
